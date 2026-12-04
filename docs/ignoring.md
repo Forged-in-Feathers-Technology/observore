@@ -424,6 +424,24 @@ two rules, and one that outranks both:
   checked *before* membership rather than after, so no later change to the
   rule can reach a protected class by another path.
 
+**In the field.** The half-weight rule was not caught acting on real air, and
+the reason is measured rather than assumed. A Waveshare ESP32-S3 AMOLED 1.43
+and an ESP32-C5 DevKitC on one bench, both running 0.16.2 plus commit e1c1ce7,
+untagged, were read through the console every ten minutes across a week; the
+polling host was off for two stretches, so about four days were actually
+polled. Only complete reads count: 619 on the C5 and 282 on the S3, with 330
+S3 reads set aside because the firmware drops rows when the reply fills
+(#242). In none of the complete reads was a device of any class listed at half
+weight. Up to thirteen household identities sat at the eight-address ceiling,
+and up to five of those were in range at once, all unclassified: an
+unclassified device scores nothing, so it is skipped before the census rule
+runs and there was nothing to halve. What stands in is the host suite in
+test/test_detect.c. test_the_census_acts_carefully pins the halving itself,
+three points to one, two to one and one kept as one, and the at-ceiling
+verdict; test_the_merge_loosens_nothing pins the verdicts after a friend's
+census is merged in; and test_every_scene_stays_bounded scores dampened devices
+through every scene sweep without a stranger changing the level.
+
 A halved device is halved **before** the follower ceiling is applied, not
 after, so a dampened follower spends half as much of that class's budget as
 well. Halving the total afterwards would instead let twice as many of them
