@@ -657,7 +657,11 @@ static void mesh_warn(int64_t now_us)
  * to, is this file's to decide.
  *
  * Returns whether a window is open, which is how the loop knows to skip the
- * patrol cycle and the patrol and uplink alternation for the pass. */
+ * patrol cycle and the patrol and uplink alternation for the pass.
+ *
+ * The decision to open is asked twice, once outside the mode lock to find out
+ * whether it is worth taking, and once under it, with a fresh clock, to see
+ * whether the answer survived the wait. */
 static bool census_window_pass(int64_t now)
 {
     if (observore_espnow_is_open()) {
@@ -693,6 +697,17 @@ static bool census_window_pass(int64_t now)
         return false;
     }
     xSemaphoreTakeRecursive(s_mode_lock, portMAX_DELAY);
+    /* Asked again, with a fresh clock, now that the lock is ours. The wait for it
+     * can be as long as Improv's join, and the answer from before it is stale:
+     * Improv may have taken the radio and raised its hold, the grace may have
+     * passed, or the secret or the mode may have changed. Deciding is cheap and
+     * marks nothing, so asking twice costs only a few instructions, and nothing
+     * is moved on an answer that did not survive the wait. */
+    if (!observore_espnow_should_open(esp_timer_get_time())) {
+        xSemaphoreGiveRecursive(s_mode_lock);
+        return false;
+    }
+    now = esp_timer_get_time();
     s_cx_prior = observore_wifi_mode();
     /* Entering patrol is what stops the web server and leaves the radio in an
      * unassociated station, the only mode in which ESP-NOW receive is documented
@@ -701,13 +716,15 @@ static bool census_window_pass(int64_t now)
     if (s_cx_prior != OBSERVORE_MODE_PATROL) {
         enter_mode(OBSERVORE_MODE_PATROL);
     }
-    bool open = observore_wifi_mode() == OBSERVORE_MODE_PATROL &&
-                observore_espnow_open(now, (uint8_t)s_cx_prior);
-    if (!open && s_cx_prior != OBSERVORE_MODE_PATROL) {
+    /* open() checks for patrol itself, so it is always asked. Anything but a
+     * window opening takes the node back to where it was: a held-off window must
+     * not leave the uplink behind. */
+    const observore_espnow_open_t res = observore_espnow_open(now, (uint8_t)s_cx_prior);
+    if (res != OBSERVORE_ESPNOW_OPENED && s_cx_prior != OBSERVORE_MODE_PATROL) {
         enter_mode(s_cx_prior);
     }
     xSemaphoreGiveRecursive(s_mode_lock);
-    return open;
+    return res == OBSERVORE_ESPNOW_OPENED;
 }
 #endif
 

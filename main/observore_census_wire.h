@@ -271,6 +271,9 @@ _Static_assert(OBSERVORE_CX_WINDOW_MAX_S <= 30,
  *                             seconds since local midnight.
  *   at_min                    the owner's window time, minutes since midnight.
  *   last_day                  the census day a scheduled window last ran on.
+ *   tried_today               a scheduled attempt today ended without a window
+ *                             opening, so the day waits instead of asking again
+ *                             on every pass of the main loop.
  *   now_us, last_close_us     the monotonic time now and when the last window
  *                             closed; 0 when none has this boot.
  *   mode, have_secret         what the owner set, and whether there is a
@@ -282,6 +285,7 @@ typedef struct observore_cx_when_t {
     int      sod;
     uint16_t at_min;
     int      last_day;
+    bool     tried_today;
     int64_t  now_us;
     int64_t  last_close_us;
     uint8_t  mode;
@@ -291,7 +295,8 @@ typedef struct observore_cx_when_t {
 
 typedef enum observore_cx_decision_t {
     OBSERVORE_CX_WAIT = 0,         /* nothing to do yet */
-    OBSERVORE_CX_OPEN_SCHEDULED,   /* open, and mark today's window as run */
+    OBSERVORE_CX_OPEN_SCHEDULED,   /* open; observore_espnow_open() marks today's
+                                    * window as run once it has opened */
     OBSERVORE_CX_OPEN_NOW,         /* open, and leave today's window unmarked */
     OBSERVORE_CX_SKIP_OFF,
     OBSERVORE_CX_SKIP_NO_SECRET,
@@ -305,12 +310,17 @@ typedef enum observore_cx_decision_t {
  * (a manual window included: a window with no day has nothing to send and no
  * day check to pass). Then a manual window opens unless the last window closed
  * less than OBSERVORE_CX_MIN_GAP_S ago. Then a scheduled window waits if it has
- * already run on this census day, and opens when the second of the day is inside
+ * already run on this census day or a scheduled attempt today has ended without
+ * opening, and opens when the second of the day is inside
  * [at, at + OBSERVORE_CX_GRACE_S).
  *
- * The gap applies to manual windows only, because a scheduled window already
- * runs at most once a local day. A manual window does not consume the day's
- * scheduled one: the caller marks the day only for OPEN_SCHEDULED. */
+ * The decision marks nothing, and asking twice with the same inputs gives the
+ * same answer. A day is marked as run only by the callee, and only once a window
+ * has actually opened: a window that was held off or could not get the memory it
+ * needs has not run, and marking it before the attempt cost the node its day
+ * (#240, #246). The gap applies to manual windows only, because a scheduled
+ * window already runs at most once a local day. A manual window does not consume
+ * the day's scheduled one. */
 observore_cx_decision_t observore_cx_decide(const observore_cx_when_t *w);
 
 /* True at or past OBSERVORE_CX_WINDOW_MAX_S seconds after `opened_us`. */
@@ -323,8 +333,34 @@ unsigned observore_cx_remaining_s(int64_t opened_us, int64_t now_us);
 /* Seconds until the next scheduled window may open: -1 when there will be none
  * (off, no secret or no clock), 0 inside the grace when it has not yet run
  * today, otherwise the time to the window time today, or tomorrow when today's
- * has run or passed. */
+ * has run, has been tried and ended without opening, or has passed. */
 long observore_cx_seconds_until(const observore_cx_when_t *w);
+
+/* What the window's own bookkeeping remembers between attempts. It is RAM only:
+ * nothing here is saved, so a reboot starts it over (a node that reboots inside
+ * the grace may try once more, which is harmless).
+ *
+ *   tried_day   the census day a scheduled attempt ended without opening, -1 for
+ *               none. Without it a refused window would be decided again on every
+ *               pass of the main loop for the whole grace, and bounce the node's
+ *               uplink each time. */
+typedef struct observore_cx_tries_t {
+    int tried_day;
+} observore_cx_tries_t;
+
+/* Forget everything: no day has been tried. */
+void observore_cx_tries_reset(observore_cx_tries_t *t);
+
+/* Copy the bookkeeping into the decision's inputs. `w->today` must already be
+ * set. */
+void observore_cx_tries_fill(const observore_cx_tries_t *t, observore_cx_when_t *w);
+
+/* A scheduled attempt did not open a window. `low_mem` says it was refused for
+ * want of the memory block a window needs, as opposed to any other failure.
+ * Returns true when the attempt should be tried once more, false when the day
+ * ends here. */
+bool observore_cx_tries_refused(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                                bool low_mem);
 
 /* What one window did, as counts only. Nothing from a refused frame is kept,
  * not even the sender's address: a stranger's frame leaves a number behind and

@@ -279,7 +279,7 @@ observore_cx_decision_t observore_cx_decide(const observore_cx_when_t *w)
         }
         return OBSERVORE_CX_OPEN_NOW;
     }
-    if (w->last_day == w->today) {
+    if (w->last_day == w->today || w->tried_today) {
         return OBSERVORE_CX_WAIT;
     }
     const int at = (int)w->at_min * 60;
@@ -315,7 +315,7 @@ long observore_cx_seconds_until(const observore_cx_when_t *w)
     }
     const long day_s = 86400;
     const long at = (long)w->at_min * 60;
-    if (w->last_day != w->today) {
+    if (w->last_day != w->today && !w->tried_today) {
         if (w->sod < at) {
             return at - w->sod;
         }
@@ -324,6 +324,24 @@ long observore_cx_seconds_until(const observore_cx_when_t *w)
         }
     }
     return day_s - w->sod + at;
+}
+
+void observore_cx_tries_reset(observore_cx_tries_t *t)
+{
+    t->tried_day = -1;
+}
+
+void observore_cx_tries_fill(const observore_cx_tries_t *t, observore_cx_when_t *w)
+{
+    w->tried_today = t->tried_day >= 0 && t->tried_day == w->today;
+}
+
+bool observore_cx_tries_refused(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                                bool low_mem)
+{
+    (void)low_mem;
+    t->tried_day = w->today;
+    return false;
 }
 
 size_t observore_cx_result_text(const observore_cx_result_t *r, char *buf, size_t len)

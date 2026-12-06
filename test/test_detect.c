@@ -10171,6 +10171,50 @@ static void test_the_census_window_keeps_its_bounds(void)
           "a short buffer is clamped and terminated");
     CHECK(observore_cx_result_text(&r, small, 0) == 0, "no buffer, no text");
 }
+
+/* A scheduled day is spent only by a window that opened. Deciding that one is
+ * due marks nothing, and an attempt that ended without opening waits out the
+ * day rather than being decided again on every pass. */
+static void test_a_window_is_spent_only_when_it_opened(void)
+{
+    banner("a window is spent only when it opened");
+
+    observore_cx_when_t w;
+    memset(&w, 0, sizeof(w));
+    w.clock_valid = true;
+    w.today = 9002;
+    w.sod = 12600;
+    w.at_min = OBSERVORE_CX_AT_DEFAULT;
+    w.last_day = 9001;
+    w.now_us = SECS(100000);
+    w.mode = OBSERVORE_CX_EXCHANGE;
+    w.have_secret = true;
+
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "with nothing tried, 03:30:00 is due");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "and deciding it twice changes nothing");
+    w.tried_today = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT,
+          "a day whose attempt ended without opening waits");
+    CHECK(observore_cx_seconds_until(&w) == 86400,
+          "and its next window is a day away, got %ld", observore_cx_seconds_until(&w));
+    w.tried_today = false;
+    CHECK(observore_cx_seconds_until(&w) == 0, "an untried day is due now");
+
+    observore_cx_tries_t t;
+    observore_cx_tries_reset(&t);
+    observore_cx_tries_fill(&t, &w);
+    CHECK(!w.tried_today, "a fresh record has tried nothing");
+    CHECK(!observore_cx_tries_refused(&t, &w, false),
+          "an attempt that failed ends the day");
+    observore_cx_tries_fill(&t, &w);
+    CHECK(w.tried_today, "so today reads as tried");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT, "and waits");
+    w.today = 9003;
+    observore_cx_tries_fill(&t, &w);
+    CHECK(!w.tried_today, "the next census day starts untried");
+}
 #endif
 
 /* The band says when the census is on the air, and the narrowest panel holds
@@ -10260,6 +10304,7 @@ int main(void)
 #if CONFIG_OBSERVORE_MESH_CENSUS
     test_a_census_frame_reads_back();
     test_the_census_window_keeps_its_bounds();
+    test_a_window_is_spent_only_when_it_opened();
 #endif
     test_the_band_says_the_census_is_on_the_air();
     test_one_finger_is_one_tap();

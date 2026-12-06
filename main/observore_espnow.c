@@ -31,6 +31,7 @@
 #include "observore_nvs.h"
 #include "observore_peer.h"
 #include "observore_sdlog.h"
+#include "observore_wifi.h"
 
 static const char *TAG = "observore.espnow";
 
@@ -138,6 +139,16 @@ static cx_settings_t s_set = {
 };
 static bool s_manual;                        /* set when the owner asks for a window now */
 static bool s_hold;                          /* another task owns the radio: no window */
+
+/* Which kind of window should_open() last chose, for open() to consume. The
+ * decision marks nothing; this is the one thing it records, so that open() can
+ * mark the right thing once it knows what happened. */
+enum { CX_WANT_NONE = 0, CX_WANT_SCHEDULED, CX_WANT_MANUAL };
+static uint8_t s_want;
+
+/* What the window's own bookkeeping remembers between attempts. RAM only, and
+ * read and written under the exchange lock. */
+static observore_cx_tries_t s_tries = { .tried_day = -1 };
 
 /* The working set, with the heard set and the last result beside it. Static
  * where the tables are static; on an S3 with PSRAM (OBSERVORE_CX_STATE_IN_PSRAM)
@@ -358,6 +369,7 @@ static void fill_when(observore_cx_when_t *w, int64_t now_us)
     w->last_close_us = s_last_close_us;
     w->mode          = s_set.mode;
     w->have_secret   = observore_meshkey_present();
+    observore_cx_tries_fill(&s_tries, w);
 }
 
 bool observore_espnow_should_open(int64_t now_us)
@@ -366,7 +378,6 @@ bool observore_espnow_should_open(int64_t now_us)
         return false;
     }
     observore_cx_when_t w;
-    bool save = false;
     CX_LOCK();
     if (s_hold) {
         CX_UNLOCK();
@@ -375,12 +386,10 @@ bool observore_espnow_should_open(int64_t now_us)
     fill_when(&w, now_us);
     w.manual = s_manual;
     observore_cx_decision_t d = observore_cx_decide(&w);
-    if (d == OBSERVORE_CX_OPEN_NOW) {
-        s_manual = false;
-    } else if (d == OBSERVORE_CX_OPEN_SCHEDULED) {
-        s_set.last_day = (uint16_t)w.today;
-        save = true;
-    } else if (w.manual && d != OBSERVORE_CX_SKIP_TOO_SOON) {
+    s_want = d == OBSERVORE_CX_OPEN_SCHEDULED ? CX_WANT_SCHEDULED
+           : d == OBSERVORE_CX_OPEN_NOW       ? CX_WANT_MANUAL
+                                              : CX_WANT_NONE;
+    if (w.manual && d != OBSERVORE_CX_OPEN_NOW && d != OBSERVORE_CX_SKIP_TOO_SOON) {
         /* A request the decision refused is a request answered: it is not held
          * over to fire the moment the reason clears. */
         s_manual = false;
@@ -389,11 +398,6 @@ bool observore_espnow_should_open(int64_t now_us)
     s_last_skip = d;
     CX_UNLOCK();
 
-    /* Recorded in flash as well, so a reboot inside the grace does not run the
-     * day's window a second time. */
-    if (save) {
-        settings_save();
-    }
     if (say) {
         switch (d) {
         case OBSERVORE_CX_SKIP_NO_SECRET:
@@ -412,32 +416,44 @@ bool observore_espnow_should_open(int64_t now_us)
     return d == OBSERVORE_CX_OPEN_SCHEDULED || d == OBSERVORE_CX_OPEN_NOW;
 }
 
-bool observore_espnow_open(int64_t now_us, uint8_t left_mode)
+observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
 {
     if (!s_cx_lock) {
-        return false;
+        return OBSERVORE_ESPNOW_FAILED;
     }
     CX_LOCK();
     if (s_open) {
         CX_UNLOCK();
-        return true;
+        return OBSERVORE_ESPNOW_OPENED;
     }
     if (s_hold) {
         CX_UNLOCK();
         ESP_LOGI(TAG, "census window held off: another task has the radio");
-        return false;
+        return OBSERVORE_ESPNOW_HELD;
     }
+
+    observore_espnow_open_t result = OBSERVORE_ESPNOW_FAILED;
+    bool save = false;
 
     /* Each step that has been done, so a failure undoes exactly those. */
     bool key_set = false, banded = false, queued = false;
     const char *why = NULL;
     esp_err_t err = ESP_OK;
 
+    /* Only the main task moves the radio, and it has put it in patrol before
+     * asking; a node that is anywhere else would start ESP-NOW against a radio
+     * that is joined or serving, which is not a mode it coexists with. */
+    if (observore_wifi_mode() != OBSERVORE_MODE_PATROL) {
+        ESP_LOGW(TAG, "census window refused: the radio is not in patrol");
+        goto refused;
+    }
+
     size_t largest = heap_caps_get_largest_free_block(OBSERVORE_HEAP_CAPS);
     if (largest < OBSERVORE_CX_MIN_HEAP) {
         ESP_LOGW(TAG, "census window skipped: low memory (largest free block %u of "
                       "%u bytes needed)", (unsigned)largest, (unsigned)OBSERVORE_CX_MIN_HEAP);
         s_low_mem = (uint16_t)(largest ? largest : 1);
+        result = OBSERVORE_ESPNOW_LOW_MEM;
         goto refused;
     }
     s_low_mem = 0;
@@ -553,8 +569,8 @@ bool observore_espnow_open(int64_t now_us, uint8_t left_mode)
              OBSERVORE_CX_WINDOW_MAX_S, (unsigned)s_send_n,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     observore_led_set_census(true);
-    CX_UNLOCK();
-    return true;
+    result = OBSERVORE_ESPNOW_OPENED;
+    goto done;
 
 failed:
     ESP_LOGW(TAG, "census window refused: %s%s%s", why ? why : "failed",
@@ -583,8 +599,38 @@ refused:
     if (key_set) {
         mbedtls_ccm_free(&s_ccm);
     }
+
+done:
+    /* The one place a day is spent. A window that opened has run; one that was
+     * refused has not, and is only remembered as tried so that the main loop
+     * does not ask again on every pass of the grace. A hand-opened request is
+     * answered either way, so it does not linger to fire on its own later. */
+    {
+        const uint8_t want = s_want;
+        s_want = CX_WANT_NONE;
+        if (result == OBSERVORE_ESPNOW_OPENED) {
+            if (want == CX_WANT_SCHEDULED) {
+                s_set.last_day = (uint16_t)s_day;
+                save = true;
+            } else if (want == CX_WANT_MANUAL) {
+                s_manual = false;
+            }
+        } else if (want == CX_WANT_MANUAL) {
+            s_manual = false;
+        } else if (want == CX_WANT_SCHEDULED) {
+            observore_cx_when_t w;
+            fill_when(&w, now_us);
+            observore_cx_tries_refused(&s_tries, &w, result == OBSERVORE_ESPNOW_LOW_MEM);
+        }
+    }
     CX_UNLOCK();
-    return false;
+
+    /* Recorded in flash as well, so a reboot inside the grace does not run the
+     * day's window a second time. Never under the lock: a flash commit is slow. */
+    if (save) {
+        settings_save();
+    }
+    return result;
 }
 
 /* One round: every chunk of this node's census, each sealed under a fresh nonce
@@ -983,6 +1029,8 @@ const char *observore_espnow_configure(const char *mode, const char *at, const c
     }
     uint8_t m = s_set.mode, ch = s_set.channel;
     unsigned a = s_set.at_min;
+    /* A changed window time may try again today. */
+    observore_cx_tries_reset(&s_tries);
     CX_UNLOCK();
 
     settings_save();
