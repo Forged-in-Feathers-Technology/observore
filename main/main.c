@@ -109,6 +109,17 @@ static TaskHandle_t         s_main_task;
 static SemaphoreHandle_t    s_mode_lock;
 static volatile int         s_mode_request = -1;
 static observore_mode_t     s_cx_prior;
+
+/* True while the node waits in patrol for the one retry after a window was
+ * refused for want of memory. Going back to the uplink for ten seconds and
+ * leaving it again would bounce the network twice for one day's window, so the
+ * node stays, and the main loop idles in short passes instead of an eight second
+ * patrol cycle, which would land the retry outside the grace about half the
+ * time. Wi-Fi patrol is skipped for up to the backoff and then the window, at
+ * most forty seconds, a bound a static assert in observore_census_wire.h holds;
+ * the owner accepted that gap, which a census window already causes. BLE
+ * scanning, classification, publishing and warnings run on every pass. */
+static bool                 s_cx_staying;
 #endif
 
 /* Say when the internal-heap low-water mark moves, not just what it ended up
@@ -651,6 +662,20 @@ static void mesh_warn(int64_t now_us)
 }
 
 #if CONFIG_OBSERVORE_MESH_CENSUS
+/* Give up waiting in patrol for a retry, with the mode lock held. Back to the
+ * mode the node left, but only if the radio is still in patrol and that was not
+ * patrol: Improv may already have moved it, and its move stands. */
+static void census_window_unstay(void)
+{
+    if (!s_cx_staying) {
+        return;
+    }
+    s_cx_staying = false;
+    if (observore_wifi_mode() == OBSERVORE_MODE_PATROL && s_cx_prior != OBSERVORE_MODE_PATROL) {
+        enter_mode(s_cx_prior);
+    }
+}
+
 /* The census window, from the main loop's side: the one place that moves the
  * radio for it and puts it back. observore_espnow.c opens, steps and closes a
  * window and never switches a Wi-Fi mode; what mode to be in, and what to return
@@ -694,6 +719,17 @@ static bool census_window_pass(int64_t now)
     }
 
     if (!observore_espnow_should_open(now)) {
+        if (!s_cx_staying) {
+            return false;
+        }
+        if (observore_espnow_retry_pending()) {
+            return true;
+        }
+        /* The retry ended without an attempt: held off, lapsed, or the exchange
+         * changed. Nothing is left to wait for. */
+        xSemaphoreTakeRecursive(s_mode_lock, portMAX_DELAY);
+        census_window_unstay();
+        xSemaphoreGiveRecursive(s_mode_lock);
         return false;
     }
     xSemaphoreTakeRecursive(s_mode_lock, portMAX_DELAY);
@@ -704,22 +740,36 @@ static bool census_window_pass(int64_t now)
      * marks nothing, so asking twice costs only a few instructions, and nothing
      * is moved on an answer that did not survive the wait. */
     if (!observore_espnow_should_open(esp_timer_get_time())) {
+        census_window_unstay();
         xSemaphoreGiveRecursive(s_mode_lock);
         return false;
     }
     now = esp_timer_get_time();
-    s_cx_prior = observore_wifi_mode();
+    /* At a retry the radio is in patrol on purpose and the node still has the
+     * mode it left, so that stays what it returns to. If something else moved
+     * the radio meanwhile (the owner's button), the owner's choice is what the
+     * node returns to, so it is taken again. */
+    if (!s_cx_staying || observore_wifi_mode() != OBSERVORE_MODE_PATROL) {
+        s_cx_prior = observore_wifi_mode();
+    }
     /* Entering patrol is what stops the web server and leaves the radio in an
      * unassociated station, the only mode in which ESP-NOW receive is documented
      * to coexist stably with the BLE scan. A window is never run from the
      * SoftAP or while associated. */
-    if (s_cx_prior != OBSERVORE_MODE_PATROL) {
+    if (observore_wifi_mode() != OBSERVORE_MODE_PATROL) {
         enter_mode(OBSERVORE_MODE_PATROL);
     }
-    /* open() checks for patrol itself, so it is always asked. Anything but a
-     * window opening takes the node back to where it was: a held-off window must
-     * not leave the uplink behind. */
+    /* open() checks for patrol itself, so it is always asked. */
     const observore_espnow_open_t res = observore_espnow_open(now, (uint8_t)s_cx_prior);
+    if (res == OBSERVORE_ESPNOW_LOW_MEM && observore_espnow_retry_pending()) {
+        /* One uplink bounce a day, not two: stay in patrol for the retry. */
+        s_cx_staying = true;
+        xSemaphoreGiveRecursive(s_mode_lock);
+        return true;
+    }
+    s_cx_staying = false;
+    /* Anything but a window opening takes the node back to where it was: a
+     * held-off window must not leave the uplink behind. */
     if (res != OBSERVORE_ESPNOW_OPENED && s_cx_prior != OBSERVORE_MODE_PATROL) {
         enter_mode(s_cx_prior);
     }

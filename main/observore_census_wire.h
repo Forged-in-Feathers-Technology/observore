@@ -249,6 +249,20 @@ _Static_assert(OBSERVORE_CX_WINDOW_MAX_S <= 30,
  * loop was busy at the target still take part. */
 #define OBSERVORE_CX_GRACE_S 20
 
+/* How long after a window was refused for want of memory the one retry is made.
+ * Ten seconds is long enough for the allocator to give back what a finished
+ * TLS session or a closed web connection was holding, and short enough that the
+ * retry still lands inside the grace, so a node whose clock agrees with its
+ * neighbours' is still there when they are. The node stays in patrol for it
+ * rather than going back to its uplink and leaving it again, so a refused day
+ * costs one bounce and not two. */
+#define OBSERVORE_CX_RETRY_BACKOFF_S 10
+
+_Static_assert(OBSERVORE_CX_RETRY_BACKOFF_S < OBSERVORE_CX_GRACE_S,
+               "a retry can still land inside the grace");
+_Static_assert(OBSERVORE_CX_RETRY_BACKOFF_S + OBSERVORE_CX_WINDOW_MAX_S <= 40,
+               "a scheduled day costs Wi-Fi patrol at most forty seconds");
+
 /* The least time between a window closing and a hand-opened one starting.
  *
  * The same principle as the uplink window's hard ceiling: a user interface must
@@ -274,6 +288,8 @@ _Static_assert(OBSERVORE_CX_WINDOW_MAX_S <= 30,
  *   tried_today               a scheduled attempt today ended without a window
  *                             opening, so the day waits instead of asking again
  *                             on every pass of the main loop.
+ *   retry_at_us               when the one retry after a low-memory refusal is
+ *                             due, 0 when none is waiting.
  *   now_us, last_close_us     the monotonic time now and when the last window
  *                             closed; 0 when none has this boot.
  *   mode, have_secret         what the owner set, and whether there is a
@@ -286,6 +302,7 @@ typedef struct observore_cx_when_t {
     uint16_t at_min;
     int      last_day;
     bool     tried_today;
+    int64_t  retry_at_us;
     int64_t  now_us;
     int64_t  last_close_us;
     uint8_t  mode;
@@ -302,6 +319,7 @@ typedef enum observore_cx_decision_t {
     OBSERVORE_CX_SKIP_NO_SECRET,
     OBSERVORE_CX_SKIP_NO_CLOCK,
     OBSERVORE_CX_SKIP_TOO_SOON,
+    OBSERVORE_CX_WAIT_RETRY,       /* inside the grace, a retry is waiting for its time */
 } observore_cx_decision_t;
 
 /* Whether a window opens now, and why not when it does not.
@@ -343,9 +361,15 @@ long observore_cx_seconds_until(const observore_cx_when_t *w);
  *   tried_day   the census day a scheduled attempt ended without opening, -1 for
  *               none. Without it a refused window would be decided again on every
  *               pass of the main loop for the whole grace, and bounce the node's
- *               uplink each time. */
+ *               uplink each time.
+ *   retry_at_us when the retry is due, 0 when none is waiting.
+ *   retry_day   the census day a retry was armed on, -1 for none. It is kept
+ *               when the retry is dropped, so a day gets one retry and not one
+ *               for every attempt a hold lets through. */
 typedef struct observore_cx_tries_t {
-    int tried_day;
+    int     tried_day;
+    int64_t retry_at_us;
+    int     retry_day;
 } observore_cx_tries_t;
 
 /* Forget everything: no day has been tried. */
@@ -358,9 +382,41 @@ void observore_cx_tries_fill(const observore_cx_tries_t *t, observore_cx_when_t 
 /* A scheduled attempt did not open a window. `low_mem` says it was refused for
  * want of the memory block a window needs, as opposed to any other failure.
  * Returns true when the attempt should be tried once more, false when the day
- * ends here. */
+ * ends here.
+ *
+ * A retry is armed only for a low-memory refusal, only when none has been armed
+ * today, and only when it would land strictly before the end of the grace: a
+ * retry that could not start in time would be a window the neighbours have
+ * already closed. The retry's own refusal, and any refusal for another reason,
+ * end the day. */
 bool observore_cx_tries_refused(observore_cx_tries_t *t, const observore_cx_when_t *w,
                                 bool low_mem);
+
+/* A window opened, so the day is settled and nothing is left to retry. */
+void observore_cx_tries_opened(observore_cx_tries_t *t);
+
+/* Another task holds the radio. A pending retry is dropped, and nothing else
+ * changes: the day is still unsettled and the retry is not used up, so if the
+ * hold clears inside the grace the day gets one fresh attempt. A hold on its own
+ * is no refusal and is never counted as one. */
+void observore_cx_tries_held(observore_cx_tries_t *t);
+
+/* Called with every decision, after it, to end a day whose retry never ran.
+ *
+ * A day left unsettled after a low-memory refusal ends, and stays unrun, when
+ * the decision says WAIT on that day (the grace ended with the retry not run,
+ * whether it lapsed while pending or a hold dropped it and lasted past the
+ * grace), or when the clock is valid and the census day has moved on. When the
+ * decision is neither WAIT_RETRY nor OPEN_SCHEDULED (the exchange was turned
+ * off, the secret or the clock was lost, a hand-opened request) a pending retry
+ * is dropped and the day left unsettled.
+ *
+ * A held retry and a lapsed one end the same way on purpose. Improv gives the
+ * mode lock back before it drops its hold, so the main task may see either one
+ * first, and the outcome must not depend on which. Idempotent: the decision is
+ * asked twice. */
+void observore_cx_tries_settle(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                               observore_cx_decision_t d);
 
 /* What one window did, as counts only. Nothing from a refused frame is kept,
  * not even the sender's address: a stranger's frame leaves a number behind and

@@ -284,6 +284,9 @@ observore_cx_decision_t observore_cx_decide(const observore_cx_when_t *w)
     }
     const int at = (int)w->at_min * 60;
     if (w->sod >= at && w->sod < at + OBSERVORE_CX_GRACE_S) {
+        if (w->retry_at_us != 0 && w->now_us < w->retry_at_us) {
+            return OBSERVORE_CX_WAIT_RETRY;
+        }
         return OBSERVORE_CX_OPEN_SCHEDULED;
     }
     return OBSERVORE_CX_WAIT;
@@ -328,20 +331,59 @@ long observore_cx_seconds_until(const observore_cx_when_t *w)
 
 void observore_cx_tries_reset(observore_cx_tries_t *t)
 {
-    t->tried_day = -1;
+    t->tried_day    = -1;
+    t->retry_at_us  = 0;
+    t->retry_day    = -1;
 }
 
 void observore_cx_tries_fill(const observore_cx_tries_t *t, observore_cx_when_t *w)
 {
     w->tried_today = t->tried_day >= 0 && t->tried_day == w->today;
+    w->retry_at_us = t->retry_at_us;
 }
 
 bool observore_cx_tries_refused(observore_cx_tries_t *t, const observore_cx_when_t *w,
                                 bool low_mem)
 {
-    (void)low_mem;
-    t->tried_day = w->today;
+    const int at = (int)w->at_min * 60;
+    if (low_mem && t->retry_at_us == 0 && t->retry_day != w->today &&
+        w->sod + OBSERVORE_CX_RETRY_BACKOFF_S < at + OBSERVORE_CX_GRACE_S) {
+        t->retry_at_us = w->now_us + (int64_t)OBSERVORE_CX_RETRY_BACKOFF_S * US_PER_S;
+        t->retry_day   = w->today;
+        return true;
+    }
+    t->retry_at_us = 0;
+    t->tried_day   = w->today;
     return false;
+}
+
+void observore_cx_tries_opened(observore_cx_tries_t *t)
+{
+    t->retry_at_us = 0;
+    t->retry_day   = -1;
+}
+
+void observore_cx_tries_held(observore_cx_tries_t *t)
+{
+    t->retry_at_us = 0;
+}
+
+void observore_cx_tries_settle(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                               observore_cx_decision_t d)
+{
+    if (t->retry_day < 0 || t->tried_day == t->retry_day || w->last_day == t->retry_day) {
+        return;
+    }
+    const bool lapsed = d == OBSERVORE_CX_WAIT && w->today == t->retry_day;
+    const bool moved  = w->clock_valid && w->today != t->retry_day;
+    if (lapsed || moved) {
+        t->retry_at_us = 0;
+        t->tried_day   = t->retry_day;
+        return;
+    }
+    if (d != OBSERVORE_CX_WAIT_RETRY && d != OBSERVORE_CX_OPEN_SCHEDULED) {
+        t->retry_at_us = 0;
+    }
 }
 
 size_t observore_cx_result_text(const observore_cx_result_t *r, char *buf, size_t len)

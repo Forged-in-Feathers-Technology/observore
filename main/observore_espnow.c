@@ -148,7 +148,7 @@ static uint8_t s_want;
 
 /* What the window's own bookkeeping remembers between attempts. RAM only, and
  * read and written under the exchange lock. */
-static observore_cx_tries_t s_tries = { .tried_day = -1 };
+static observore_cx_tries_t s_tries = { .tried_day = -1, .retry_day = -1 };
 
 /* The working set, with the heard set and the last result beside it. Static
  * where the tables are static; on an S3 with PSRAM (OBSERVORE_CX_STATE_IN_PSRAM)
@@ -380,12 +380,16 @@ bool observore_espnow_should_open(int64_t now_us)
     observore_cx_when_t w;
     CX_LOCK();
     if (s_hold) {
+        /* A retry waiting for its time is dropped, not used up: if the hold
+         * clears inside the grace the day gets one more attempt. */
+        observore_cx_tries_held(&s_tries);
         CX_UNLOCK();
         return false;
     }
     fill_when(&w, now_us);
     w.manual = s_manual;
     observore_cx_decision_t d = observore_cx_decide(&w);
+    observore_cx_tries_settle(&s_tries, &w, d);
     s_want = d == OBSERVORE_CX_OPEN_SCHEDULED ? CX_WANT_SCHEDULED
            : d == OBSERVORE_CX_OPEN_NOW       ? CX_WANT_MANUAL
                                               : CX_WANT_NONE;
@@ -427,13 +431,14 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
         return OBSERVORE_ESPNOW_OPENED;
     }
     if (s_hold) {
+        observore_cx_tries_held(&s_tries);
         CX_UNLOCK();
         ESP_LOGI(TAG, "census window held off: another task has the radio");
         return OBSERVORE_ESPNOW_HELD;
     }
 
     observore_espnow_open_t result = OBSERVORE_ESPNOW_FAILED;
-    bool save = false;
+    bool save = false, retry = false;
 
     /* Each step that has been done, so a failure undoes exactly those. */
     bool key_set = false, banded = false, queued = false;
@@ -450,8 +455,12 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
 
     size_t largest = heap_caps_get_largest_free_block(OBSERVORE_HEAP_CAPS);
     if (largest < OBSERVORE_CX_MIN_HEAP) {
+        /* The stack figure is read here as well as at open and close, so a
+         * refusal and its retry give the same before and after readings. */
         ESP_LOGW(TAG, "census window skipped: low memory (largest free block %u of "
-                      "%u bytes needed)", (unsigned)largest, (unsigned)OBSERVORE_CX_MIN_HEAP);
+                      "%u bytes needed, main task stack %u bytes unused)",
+                 (unsigned)largest, (unsigned)OBSERVORE_CX_MIN_HEAP,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
         s_low_mem = (uint16_t)(largest ? largest : 1);
         result = OBSERVORE_ESPNOW_LOW_MEM;
         goto refused;
@@ -609,6 +618,7 @@ done:
         const uint8_t want = s_want;
         s_want = CX_WANT_NONE;
         if (result == OBSERVORE_ESPNOW_OPENED) {
+            observore_cx_tries_opened(&s_tries);
             if (want == CX_WANT_SCHEDULED) {
                 s_set.last_day = (uint16_t)s_day;
                 save = true;
@@ -620,10 +630,15 @@ done:
         } else if (want == CX_WANT_SCHEDULED) {
             observore_cx_when_t w;
             fill_when(&w, now_us);
-            observore_cx_tries_refused(&s_tries, &w, result == OBSERVORE_ESPNOW_LOW_MEM);
+            retry = observore_cx_tries_refused(&s_tries, &w,
+                                               result == OBSERVORE_ESPNOW_LOW_MEM);
         }
     }
     CX_UNLOCK();
+
+    if (retry) {
+        ESP_LOGI(TAG, "census window retry in %d s", OBSERVORE_CX_RETRY_BACKOFF_S);
+    }
 
     /* Recorded in flash as well, so a reboot inside the grace does not run the
      * day's window a second time. Never under the lock: a flash commit is slow. */
@@ -864,6 +879,17 @@ void observore_espnow_hold(bool hold)
     CX_LOCK();
     s_hold = hold;
     CX_UNLOCK();
+}
+
+bool observore_espnow_retry_pending(void)
+{
+    if (!s_cx_lock) {
+        return false;
+    }
+    CX_LOCK();
+    bool pending = s_tries.retry_at_us != 0;
+    CX_UNLOCK();
+    return pending;
 }
 
 bool observore_espnow_is_open(void)
