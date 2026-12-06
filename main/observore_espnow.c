@@ -372,6 +372,19 @@ static void fill_when(observore_cx_when_t *w, int64_t now_us)
     observore_cx_tries_fill(&s_tries, w);
 }
 
+/* Said once, at the moment the count reaches the limit, from whichever path
+ * ended the third day (an attempt's refusal in open(), or a lapsed or held retry
+ * in should_open()). The console says the same thing in words; this is what a
+ * node that nobody is looking at leaves behind. Never under the exchange lock. */
+static void say_given_up(uint8_t before, uint8_t after)
+{
+    if (before < OBSERVORE_CX_GIVE_UP_DAYS && after >= OBSERVORE_CX_GIVE_UP_DAYS) {
+        ESP_LOGW(TAG, "census exchange stopped: %d days in a row without enough free "
+                      "memory for a window; reboot, open one by hand or save the exchange "
+                      "settings to try again", OBSERVORE_CX_GIVE_UP_DAYS);
+    }
+}
+
 bool observore_espnow_should_open(int64_t now_us)
 {
     if (!s_cx_lock) {
@@ -379,6 +392,7 @@ bool observore_espnow_should_open(int64_t now_us)
     }
     observore_cx_when_t w;
     CX_LOCK();
+    const uint8_t low_before = s_tries.low_days;
     if (s_hold) {
         /* A retry waiting for its time is dropped, not used up: if the hold
          * clears inside the grace the day gets one more attempt. */
@@ -400,8 +414,10 @@ bool observore_espnow_should_open(int64_t now_us)
     }
     bool say = d != s_last_skip;
     s_last_skip = d;
+    const uint8_t low_after = s_tries.low_days;
     CX_UNLOCK();
 
+    say_given_up(low_before, low_after);
     if (say) {
         switch (d) {
         case OBSERVORE_CX_SKIP_NO_SECRET:
@@ -439,6 +455,7 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
 
     observore_espnow_open_t result = OBSERVORE_ESPNOW_FAILED;
     bool save = false, retry = false;
+    uint8_t low_before = 0, low_after = 0;
 
     /* Each step that has been done, so a failure undoes exactly those. */
     bool key_set = false, banded = false, queued = false;
@@ -630,12 +647,15 @@ done:
         } else if (want == CX_WANT_SCHEDULED) {
             observore_cx_when_t w;
             fill_when(&w, now_us);
+            low_before = s_tries.low_days;
             retry = observore_cx_tries_refused(&s_tries, &w,
                                                result == OBSERVORE_ESPNOW_LOW_MEM);
+            low_after = s_tries.low_days;
         }
     }
     CX_UNLOCK();
 
+    say_given_up(low_before, low_after);
     if (retry) {
         ESP_LOGI(TAG, "census window retry in %d s", OBSERVORE_CX_RETRY_BACKOFF_S);
     }
@@ -981,6 +1001,9 @@ void observore_espnow_status(int64_t now_us, observore_espnow_status_t *out)
     case OBSERVORE_CX_SKIP_NO_CLOCK:
         out->blocked = "no clock";
         break;
+    case OBSERVORE_CX_SKIP_GIVEN_UP:
+        out->blocked = OBSERVORE_CX_GIVEN_UP_TEXT;
+        break;
     default:
         break;
     }
@@ -1085,6 +1108,8 @@ const char *observore_espnow_request_now(int64_t now_us)
         switch (observore_cx_decide(&w)) {
         case OBSERVORE_CX_OPEN_NOW:
             s_manual = true;
+            /* The owner asking is the way to try again after the node stopped. */
+            observore_cx_tries_reset(&s_tries);
             break;
         case OBSERVORE_CX_SKIP_OFF:
             why = "the exchange is off";

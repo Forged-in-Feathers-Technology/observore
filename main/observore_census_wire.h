@@ -263,6 +263,24 @@ _Static_assert(OBSERVORE_CX_RETRY_BACKOFF_S < OBSERVORE_CX_GRACE_S,
 _Static_assert(OBSERVORE_CX_RETRY_BACKOFF_S + OBSERVORE_CX_WINDOW_MAX_S <= 40,
                "a scheduled day costs Wi-Fi patrol at most forty seconds");
 
+/* How many scheduled days in a row may end refused for low memory before the
+ * node stops leaving its uplink at window time. A board that never has the block
+ * would otherwise drop its network every day for a window it cannot open. The
+ * count is kept in RAM only, so a board that reboots every day keeps trying,
+ * which is the accepted gap; a plain literal, so the console text can carry it. */
+#define OBSERVORE_CX_GIVE_UP_DAYS 3
+
+#define OBSERVORE_CX_STR_(x) #x
+#define OBSERVORE_CX_STR(x)  OBSERVORE_CX_STR_(x)
+
+/* What the console says after "no window:" once the node has stopped. It is
+ * printed unescaped inside a JSON string, so it must never hold a double quote
+ * or a backslash. It names no block size: the exchange panel's low-memory line
+ * already prints the one the last window saw. */
+#define OBSERVORE_CX_GIVEN_UP_TEXT \
+    "stopped: " OBSERVORE_CX_STR(OBSERVORE_CX_GIVE_UP_DAYS) \
+    " days in a row without enough free memory"
+
 /* The least time between a window closing and a hand-opened one starting.
  *
  * The same principle as the uplink window's hard ceiling: a user interface must
@@ -290,6 +308,9 @@ _Static_assert(OBSERVORE_CX_RETRY_BACKOFF_S + OBSERVORE_CX_WINDOW_MAX_S <= 40,
  *                             on every pass of the main loop.
  *   retry_at_us               when the one retry after a low-memory refusal is
  *                             due, 0 when none is waiting.
+ *   low_days                  scheduled days in a row that ended refused for low
+ *                             memory. At OBSERVORE_CX_GIVE_UP_DAYS the scheduled
+ *                             window stops; a hand-opened one is still honoured.
  *   now_us, last_close_us     the monotonic time now and when the last window
  *                             closed; 0 when none has this boot.
  *   mode, have_secret         what the owner set, and whether there is a
@@ -303,6 +324,7 @@ typedef struct observore_cx_when_t {
     int      last_day;
     bool     tried_today;
     int64_t  retry_at_us;
+    uint8_t  low_days;
     int64_t  now_us;
     int64_t  last_close_us;
     uint8_t  mode;
@@ -320,6 +342,7 @@ typedef enum observore_cx_decision_t {
     OBSERVORE_CX_SKIP_NO_CLOCK,
     OBSERVORE_CX_SKIP_TOO_SOON,
     OBSERVORE_CX_WAIT_RETRY,       /* inside the grace, a retry is waiting for its time */
+    OBSERVORE_CX_SKIP_GIVEN_UP,    /* three days in a row refused for low memory */
 } observore_cx_decision_t;
 
 /* Whether a window opens now, and why not when it does not.
@@ -327,10 +350,13 @@ typedef enum observore_cx_decision_t {
  * In this order: off refuses everything, then no household secret, then no clock
  * (a manual window included: a window with no day has nothing to send and no
  * day check to pass). Then a manual window opens unless the last window closed
- * less than OBSERVORE_CX_MIN_GAP_S ago. Then a scheduled window waits if it has
- * already run on this census day or a scheduled attempt today has ended without
- * opening, and opens when the second of the day is inside
- * [at, at + OBSERVORE_CX_GRACE_S).
+ * less than OBSERVORE_CX_MIN_GAP_S ago. Then, ahead of the day's own state so the
+ * console says so on the day it happens, a scheduled window is given up on once
+ * OBSERVORE_CX_GIVE_UP_DAYS days in a row have ended refused for low memory; the
+ * manual branch above it keeps a hand-opened window working while stopped. Then
+ * a scheduled window waits if it has already run on this census day or a
+ * scheduled attempt today has ended without opening, and opens when the second
+ * of the day is inside [at, at + OBSERVORE_CX_GRACE_S).
  *
  * The decision marks nothing, and asking twice with the same inputs gives the
  * same answer. A day is marked as run only by the callee, and only once a window
@@ -349,7 +375,7 @@ bool observore_cx_should_close(int64_t opened_us, int64_t now_us);
 unsigned observore_cx_remaining_s(int64_t opened_us, int64_t now_us);
 
 /* Seconds until the next scheduled window may open: -1 when there will be none
- * (off, no secret or no clock), 0 inside the grace when it has not yet run
+ * (off, no secret or no clock, or given up for want of memory), 0 inside the grace when it has not yet run
  * today, otherwise the time to the window time today, or tomorrow when today's
  * has run, has been tried and ended without opening, or has passed. */
 long observore_cx_seconds_until(const observore_cx_when_t *w);
@@ -363,13 +389,25 @@ long observore_cx_seconds_until(const observore_cx_when_t *w);
  *               pass of the main loop for the whole grace, and bounce the node's
  *               uplink each time.
  *   retry_at_us when the retry is due, 0 when none is waiting.
- *   retry_day   the census day a retry was armed on, -1 for none. It is kept
- *               when the retry is dropped, so a day gets one retry and not one
- *               for every attempt a hold lets through. */
+ *   retry_day   the census day a retry was armed on and not yet settled, -1 for
+ *               none. It is kept when the retry is dropped by a hold, so a day
+ *               gets one retry and not one for every attempt a hold lets
+ *               through, and cleared when the day ends or a window opens.
+ *   low_days    scheduled days in a row that ended with no window opened after
+ *               at least one attempt was refused for low memory. It counts a
+ *               day once, when the day ends: by its retry being refused, by a
+ *               first refusal too late to retry, or by the grace or the census
+ *               day ending with the retry not run (a retry that lapsed, or that
+ *               a hold kept from running, counts like one that ran and failed,
+ *               so a board starved of its retry still gives up). A hold, no
+ *               clock, no secret, the exchange off and other failures neither
+ *               count nor start the count over. A window that opened, and
+ *               reset(), start it over. */
 typedef struct observore_cx_tries_t {
     int     tried_day;
     int64_t retry_at_us;
     int     retry_day;
+    uint8_t low_days;
 } observore_cx_tries_t;
 
 /* Forget everything: no day has been tried. */

@@ -10361,6 +10361,154 @@ static void test_low_memory_retries_once(void)
     w.manual = true;
     CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_NOW, "a hand-open skips the backoff");
 }
+
+/* The same inputs on another census day. */
+static void cx_test_day(observore_cx_when_t *w, const observore_cx_tries_t *t,
+                        int day, int off, int64_t now_us)
+{
+    cx_test_when(w, t, off, now_us);
+    w->today = day;
+    w->last_day = 9000;
+    observore_cx_tries_fill(t, w);
+}
+
+/* One scheduled day refused for low memory whose retry is refused too. */
+static void cx_test_refused_day(observore_cx_tries_t *t, int day)
+{
+    observore_cx_when_t w;
+    cx_test_day(&w, t, day, 5, SECS(100000));
+    observore_cx_tries_refused(t, &w, true);
+    cx_test_day(&w, t, day, 15, SECS(100010));
+    observore_cx_tries_refused(t, &w, true);
+}
+
+/* A board that never has the memory block gives up after three days in a row,
+ * says so, and starts again when the owner does something about it. A retry
+ * that never got to run counts the same as one that failed, so a starved board
+ * still stops, whatever order a hold and the end of the grace arrive in. */
+static void test_low_memory_stops_after_three_days(void)
+{
+    banner("three refused days stop the window, and the owner can restart it");
+
+    observore_cx_when_t w;
+    observore_cx_tries_t t;
+    const int64_t t0 = SECS(100000);
+
+    CHECK(OBSERVORE_CX_GIVE_UP_DAYS == 3, "three days");
+    CHECK(strcmp(OBSERVORE_CX_GIVEN_UP_TEXT,
+                 "stopped: 3 days in a row without enough free memory") == 0,
+          "the console text is '%s'", OBSERVORE_CX_GIVEN_UP_TEXT);
+    CHECK(strpbrk(OBSERVORE_CX_GIVEN_UP_TEXT, "\"\\") == NULL,
+          "and carries neither a quote nor a backslash");
+
+    observore_cx_tries_reset(&t);
+    cx_test_refused_day(&t, 9002);
+    cx_test_refused_day(&t, 9003);
+    cx_test_day(&w, &t, 9004, 0, t0);
+    CHECK(w.low_days == 2, "two refused days make two, got %u", (unsigned)w.low_days);
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "the third day is still tried");
+    cx_test_refused_day(&t, 9004);
+    cx_test_day(&w, &t, 9005, 0, t0);
+    CHECK(w.low_days == 3, "the third makes three");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP, "and the window stops");
+    CHECK(observore_cx_seconds_until(&w) == -1, "with no next window to show");
+    w.tried_today = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP,
+          "even on the day it gave up on");
+    w.manual = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_NOW,
+          "a hand-opened window is still honoured");
+
+    /* Restarting. */
+    observore_cx_tries_t u = t;
+    observore_cx_tries_reset(&u);
+    cx_test_day(&w, &u, 9005, 0, t0);
+    CHECK(w.low_days == 0 && observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "a reboot, a hand-open or saved settings bring the window back");
+    u = t;
+    observore_cx_tries_opened(&u);
+    CHECK(u.low_days == 0, "so does a window that opened");
+
+    /* A failure that is not low memory, and a hold, neither count nor reset. */
+    observore_cx_tries_reset(&t);
+    cx_test_refused_day(&t, 9002);
+    cx_test_refused_day(&t, 9003);
+    cx_test_day(&w, &t, 9004, 5, t0);
+    observore_cx_tries_refused(&t, &w, false);
+    CHECK(t.low_days == 2, "a day that failed another way changes nothing");
+    cx_test_day(&w, &t, 9005, 5, t0);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9005, 25, t0 + SECS(25));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 2, "nor does a day that was only held off");
+    cx_test_refused_day(&t, 9006);
+    CHECK(t.low_days == 3, "the next low-memory day makes three");
+
+    /* A first refusal too late to retry still counts. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 10, t0);
+    CHECK(!observore_cx_tries_refused(&t, &w, true) && t.low_days == 1,
+          "a refusal at +10 counts the day");
+
+    /* A retry that lapsed counts once. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    CHECK(t.low_days == 0, "armed, the day is not counted yet");
+    cx_test_day(&w, &t, 9002, 20, t0 + SECS(15));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the lapsed retry counts the day, got %u", (unsigned)t.low_days);
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "once");
+
+    /* A retry a hold dropped counts when the grace ends. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    CHECK(t.low_days == 0, "the hold itself counts nothing");
+    cx_test_day(&w, &t, 9002, 25, t0 + SECS(25));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the grace ending on it counts once");
+
+    /* The hold clears inside the grace: a fresh attempt settles the day. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9002, 12, t0 + SECS(7));
+    observore_cx_tries_refused(&t, &w, true);
+    CHECK(t.low_days == 1, "a fresh attempt refused for low memory adds one, not two");
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9002, 12, t0 + SECS(7));
+    observore_cx_tries_refused(&t, &w, false);
+    CHECK(t.low_days == 1, "and one that failed another way still counts the earlier refusal");
+
+    /* Three days starved of their retry give up. */
+    observore_cx_tries_reset(&t);
+    for (int day = 9002; day < 9005; day++) {
+        cx_test_day(&w, &t, day, 5, t0);
+        observore_cx_tries_refused(&t, &w, true);
+        cx_test_day(&w, &t, day, 20, t0 + SECS(15));
+        observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    }
+    cx_test_day(&w, &t, 9005, 0, t0);
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP,
+          "three lapsed days give up");
+
+    /* A day left unsettled when the census day moves on is counted by the
+     * next settle. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    cx_test_day(&w, &t, 9003, 100, t0 + SECS(86400));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the day that moved on is counted");
+}
 #endif
 
 /* The band says when the census is on the air, and the narrowest panel holds
@@ -10452,6 +10600,7 @@ int main(void)
     test_the_census_window_keeps_its_bounds();
     test_a_window_is_spent_only_when_it_opened();
     test_low_memory_retries_once();
+    test_low_memory_stops_after_three_days();
 #endif
     test_the_band_says_the_census_is_on_the_air();
     test_one_finger_is_one_tap();
