@@ -541,6 +541,14 @@ seconds of each other pairs them. A hand-opened window cannot follow another
 within five minutes, so a person or a script on the network cannot keep patrol
 switched off.
 
+Provisioning a node over USB (from the web flasher, through Improv) takes the
+radio first. A window that falls due while it runs does not open and is not used
+up: if provisioning ends inside the twenty seconds a window may start in, the
+window opens then, and otherwise that day's window is missed rather than run
+late, when the other nodes would no longer be listening. If a window is already
+open, provisioning waits for it to close, and should one still be open after 35
+seconds it answers with an error and keeps the network that was stored before.
+
 While the window runs the node says so where a person at the device can see it:
 the coloured band on a screen reads the countdown beside the level and the
 score, a headless board's LED gives a double wink once a second (cyan on a pixel) while the level is clear, and the log says it; a caution or an alert keeps its own rhythm through the window, because announcing a transmission must never hide a threat; a board with no LED has the console and the log. The

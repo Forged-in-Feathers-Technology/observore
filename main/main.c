@@ -35,6 +35,7 @@
 #include "observore_mute.h"
 #include "observore_monitors.h"
 #include "observore_meshkey.h"
+#include "observore_modelock.h"
 #include "observore_espnow.h"
 #include "observore_peer.h"
 #include "observore_nodepos.h"
@@ -104,7 +105,8 @@ static observore_level_t s_last_level = OBSERVORE_LEVEL_CLEAR;
  *
  * Recursive because the window orchestration calls enter_mode() while holding
  * it, and enter_mode() calls itself when a join fails and falls back to
- * patrol. */
+ * patrol. Improv takes it too, for the join it makes over the cable, through
+ * observore_mode_lock() and observore_mode_unlock() below. */
 static TaskHandle_t         s_main_task;
 static SemaphoreHandle_t    s_mode_lock;
 static volatile int         s_mode_request = -1;
@@ -120,6 +122,17 @@ static observore_mode_t     s_cx_prior;
  * the owner accepted that gap, which a census window already causes. BLE
  * scanning, classification, publishing and warnings run on every pass. */
 static bool                 s_cx_staying;
+
+bool observore_mode_lock(uint32_t wait_ms)
+{
+    return s_mode_lock != NULL &&
+           xSemaphoreTakeRecursive(s_mode_lock, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+}
+
+void observore_mode_unlock(void)
+{
+    xSemaphoreGiveRecursive(s_mode_lock);
+}
 #endif
 
 /* Say when the internal-heap low-water mark moves, not just what it ended up
