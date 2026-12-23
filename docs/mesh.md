@@ -359,10 +359,8 @@ real and visible before it was allowed to act, which is the order the census
 took; the amount is set out in
 [What a warning adds to the score](#what-a-warning-adds-to-the-score).
 
-No position is sent. The format carries one and the decoder reads one, but
-this device has no fix to put there; a GPS node is where that field starts
-being filled, and the encoder refuses zeroes rather than claiming the Gulf of
-Guinea.
+Signing a warning does not require a position. A sender can include a
+[position set by the owner or obtained from GPS](#warnings-that-say-where).
 
 ## What a warning adds to the score
 
