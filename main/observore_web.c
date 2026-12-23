@@ -834,7 +834,7 @@ static esp_err_t history_clear_handler(httpd_req_t *req)
 }
 
 /* Room the last census window needs in the history body, with margin for
- * escapes in its text: the fixed keys, eight node ids and the 224-character
+ * escapes in its text: the fixed keys, eight node ids and the 255-character
  * result come to about 500. Below this the key is left out whole. */
 #define HISTORY_CENSUS_WINDOW_ROOM 640
 
@@ -963,16 +963,17 @@ static esp_err_t history_handler(httpd_req_t *req)
             int64_t ago = (now_us - cx->last_closed_us) / 1000000;
             observore_jb_printf(&jb,
                 "],\"census_window\":{\"share\":%s,\"interrupted\":%s,\"secs\":%u"
-                ",\"ago_s\":%lld,\"sent\":%u,\"friends\":[",
+                ",\"ago_s\":%lld,\"sent\":%u,\"rounds\":%u,\"friends\":[",
                 cx->last_share ? "true" : "false",
                 cx->last_interrupted ? "true" : "false", (unsigned)cx->last_secs,
-                (long long)(ago < 0 ? 0 : ago), (unsigned)cx->last_sent);
+                (long long)(ago < 0 ? 0 : ago), (unsigned)cx->last_sent, (unsigned)cx->last_rounds);
             jb_node_ids(&jb, cx->last_friend, cx->last_friends);
             observore_jb_printf(&jb,
-                "],\"merged\":%u,\"rejected\":%u,\"text\":\"",
+                "],\"merged\":%u,\"rejected\":%u,\"version\":%u,\"self_id\":%u,\"text\":\"",
                 (unsigned)cx->last_merged,
                 (unsigned)cx->last_bad_tag + (unsigned)cx->last_day_skew +
-                    (unsigned)cx->last_malformed);
+                    (unsigned)cx->last_malformed + cx->last_version + cx->last_self_id,
+                (unsigned)cx->last_version, (unsigned)cx->last_self_id);
             observore_jb_escape(&jb, cx->last_text);
             observore_jb_printf(&jb, "\"}");
             window_written = true;
@@ -1291,16 +1292,17 @@ static esp_err_t census_handler(httpd_req_t *req)
         int64_t ago = (now_us - cx->last_closed_us) / 1000000;
         observore_jb_printf(&jb,
             "{\"share\":%s,\"interrupted\":%s,\"secs\":%u,\"ago_s\":%lld"
-            ",\"left\":\"%s\",\"sent\":%u,\"friends\":[",
+            ",\"left\":\"%s\",\"sent\":%u,\"rounds\":%u,\"friends\":[",
             cx->last_share ? "true" : "false", cx->last_interrupted ? "true" : "false",
             (unsigned)cx->last_secs, (long long)(ago < 0 ? 0 : ago),
-            observore_mode_name((observore_mode_t)cx->last_left), (unsigned)cx->last_sent);
+            observore_mode_name((observore_mode_t)cx->last_left), (unsigned)cx->last_sent, (unsigned)cx->last_rounds);
         jb_node_ids(&jb, cx->last_friend, cx->last_friends);
         observore_jb_printf(&jb,
             "],\"merged\":%u,\"bad_tag\":%u,\"day_skew\":%u,\"malformed\":%u"
-            ",\"foreign\":%u,\"text\":\"",
+            ",\"foreign\":%u,\"version\":%u,\"self_id\":%u,\"text\":\"",
             (unsigned)cx->last_merged, (unsigned)cx->last_bad_tag, (unsigned)cx->last_day_skew,
-            (unsigned)cx->last_malformed, (unsigned)cx->last_foreign);
+            (unsigned)cx->last_malformed, (unsigned)cx->last_foreign,
+            (unsigned)cx->last_version, (unsigned)cx->last_self_id);
         observore_jb_escape(&jb, cx->last_text);
         observore_jb_printf(&jb, "\"}");
     }

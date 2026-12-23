@@ -284,7 +284,7 @@ void observore_sdlog_census(const char *summary, int64_t now_us)
     char when[32] = "";
     observore_clock_iso(now_us, when, sizeof(when));
 
-    /* The result text is at most 224 characters and carries no quote, so the
+    /* The result text is at most 255 characters and carries no quote, so the
      * quoted field fits; observore_csv_field() truncates rather than
      * overflowing if a later wording ever outgrows it. Only the main task calls
      * this, so the buffer is static and stays off its stack. */

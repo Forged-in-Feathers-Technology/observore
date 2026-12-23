@@ -718,7 +718,7 @@ static bool census_window_pass(int64_t now)
         bool in_patrol = observore_wifi_mode() == OBSERVORE_MODE_PATROL;
         /* While the window still holds its memory, so a dip is the window's. */
         note_heap_low_water(now);
-        observore_espnow_close(now, request >= 0 || !in_patrol);
+        bool closed = observore_espnow_close(now, request >= 0 || !in_patrol);
         if (request >= 0) {
             enter_mode((observore_mode_t)request);
         } else if (in_patrol && s_cx_prior != OBSERVORE_MODE_PATROL) {
@@ -728,6 +728,9 @@ static bool census_window_pass(int64_t now)
             enter_mode(s_cx_prior);
         }
         xSemaphoreGiveRecursive(s_mode_lock);
+        if (closed) {
+            observore_espnow_save_result();
+        }
         return false;
     }
 

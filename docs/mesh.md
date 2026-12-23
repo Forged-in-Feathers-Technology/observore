@@ -475,6 +475,10 @@ for, so the same warnings read the same whichever order they arrived in.
   the tag.
 - Two friends whose sixteen-bit node ids collide count as one node. That errs
   low: the board hears less than it was told, never more.
+- A friend can also share this node's own sixteen-bit id. During a census
+  exchange the receiver counts each authenticated frame with that id under
+  **own id** and skips its entries. The count measures frames, so one friend
+  can account for several in a window.
 
 ## Sharing the household census
 
@@ -573,6 +577,14 @@ outsider can see that a node transmits, not what the household owns.
 A node sends only what it saw itself, and never relays what a friend told it,
 so every day traces to the node that saw it and nothing can loop between nodes.
 A node with nothing to share sends nothing.
+
+**Sent** counts entries in frames the radio confirmed sending. A full round
+means every chunk of the snapshot was sent. If a round stops partway through,
+its confirmed entries still count. A broadcast cannot tell you who received
+it. If the radio takes too long to confirm a frame, the node listens for the
+rest of the window to avoid confusing a late confirmation with a new send.
+Frames carrying an unsupported protocol version have their own count so a
+mixed-version household can distinguish them from malformed frames.
 
 A frame that fails authentication or the day check is counted, and nothing else
 is kept from it, not even the sender's address. Frames from other ESP-NOW

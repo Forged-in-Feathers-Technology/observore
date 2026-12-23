@@ -462,13 +462,15 @@ void observore_cx_tries_settle(observore_cx_tries_t *t, const observore_cx_when_
  *
  *   mode, interrupted, secs   what ran, whether it was cut short, and for how
  *                             long.
- *   sent, rounds              entries and frame rounds this node sent.
+ *   sent, rounds              entries confirmed sent and complete rounds.
  *   friends, friend_node      who was heard, in the order first heard.
  *   merged                    entries merged into the peer table.
  *   bad_tag, day_skew         frames that failed authentication, and frames
  *                             whose day was more than a day from ours.
  *   malformed, foreign        frames of ours with an impossible shape, and
  *                             other ESP-NOW traffic.
+ *   version, self_id         unsupported versions and authenticated frames
+ *                             with this node's own id.
  *   dropped, crowded          chunks held already, and frames from a ninth
  *                             friend.
  *   entries_bad               entries refused inside a verified frame.
@@ -483,14 +485,25 @@ typedef struct observore_cx_result_t {
     uint8_t  friends;
     uint16_t friend_node[OBSERVORE_CX_FRIENDS_MAX];
     uint16_t merged, bad_tag, day_skew, malformed, foreign, dropped, crowded, entries_bad;
+    uint16_t version, self_id;
     uint8_t  left_mode;
     int      day;
     int64_t  closed_us;
 } observore_cx_result_t;
 
+/* A partial round still sent its completed chunks. */
+static inline void observore_cx_record_round(observore_cx_result_t *r,
+                                              size_t sent, size_t planned)
+{
+    r->sent += sent;
+    if (sent && sent == planned) {
+        r->rounds++;
+    }
+}
+
 /* Room for the longest text observore_cx_result_text() can write, with its
  * terminator. */
-#define OBSERVORE_CX_RESULT_TEXT_LEN 224
+#define OBSERVORE_CX_RESULT_TEXT_LEN 256
 
 /* One line saying what a window did, counts and friend ids only, for the
  * console, the card and the log. `share` is what the owner calls exchange.
