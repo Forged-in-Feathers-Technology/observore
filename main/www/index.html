@@ -943,9 +943,9 @@ function renderExchange(c) {
     ' — set the same zone and clock source on every node, or one evening can count as two days';
   line += ' · ' + x.peer_entries + ' of ' + x.peer_max + ' identities from friends';
   const why = { owner: 'by you', secret: 'because the household secret changed',
-                'no secret': 'because no household secret is set' };
+                'no secret': 'because no household secret was set' };
   if (x.forgot) {
-    line += ' · emptied ' + (why[x.forgot] || x.forgot);
+    line += ' · last emptied ' + (why[x.forgot] || x.forgot);
   }
   // A window needs one free block this large, and some boards with a screen
   // never have it: the window is skipped, scanning carries on, and this is the
