@@ -191,6 +191,7 @@ jobs:
             echo "the generated sdkconfig turned the census exchange on in a default build"
             exit 1
           fi
+          test -s build/observore.map
           if grep -q 'observore_espnow_open' build/observore.map; then
             echo "the census exchange's radio path is linked into a default build"
             exit 1
