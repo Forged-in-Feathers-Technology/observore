@@ -159,7 +159,23 @@
 </div>
 
 <div class="panel">
+  <template id="secretControls">
+    <div class="add">
+      <label>Household secret
+        <input type="password" autocomplete="off" spellcheck="false" placeholder="64 hex characters">
+      </label>
+      <button class="generate">generate</button>
+      <button class="copy">copy</button>
+      <button class="save">save secret</button>
+      <button class="clear mini">clear secret</button>
+      <span class="state dim"></span>
+    </div>
+    <p class="note">Every node needs the same secret. Copy it before saving.
+      Changing or clearing it empties the peer census on this node.</p>
+    <span class="note" role="status"></span>
+  </template>
   <h2>Mesh warnings <span id="peerinfo" class="dim"></span></h2>
+  <div class="secret"></div>
   <p class="dim" style="margin:0 0 10px;font-size:11px">
     Every warning another node has sent that is still held, and what it added
     to the score. A trusted node&rsquo;s warning can add up to 3 points and
@@ -349,6 +365,7 @@
       which is why the ceiling dampens rather than silences.</span>
   </div>
   <div id="cxpanel" hidden>
+    <div class="secret"></div>
     <div class="add">
       <span class="note"><strong>Sharing the census with your other nodes.</strong>
         At the time set here, nodes that hold the same household secret meet on
@@ -588,6 +605,9 @@ async function mute(kind, value, row) {
 // ---- live panels: polled ------------------------------------------------
 
 function renderStatus(s) {
+  for (const state of document.querySelectorAll('.secret .state')) {
+    state.textContent = s.peers ? (s.peers.key ? 'secret set' : 'no secret set') : '';
+  }
   $('banner').className = 'banner ' + s.level;
   // The verdict never appears alone while something is being held back. A
   // switched-off monitor leaves nothing in the data to find afterwards, and a
@@ -1414,6 +1434,69 @@ $('settz').onclick = () =>
 for (const id of ['cxmode', 'cxat', 'cxchan']) {
   $(id).addEventListener('input', () => { cxDirty = true; });
 }
+// Both panels write the same setting. A refresh only updates its presence.
+const secretPanels = document.querySelectorAll('.secret');
+for (const panel of secretPanels) {
+  panel.appendChild($('secretControls').content.cloneNode(true));
+  const field = panel.querySelector('input');
+  const note = panel.querySelector('[role=status]');
+  const valid = () => /^[0-9a-f]{64}$/i.test(field.value);
+  field.oninput = () => { note.textContent = ''; };
+  panel.querySelector('.generate').onclick = () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    field.value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    note.textContent = 'Generated in this browser. Copy before saving.';
+  };
+  panel.querySelector('.copy').onclick = async () => {
+    if (!valid()) { note.textContent = 'Enter or generate a secret first.'; return; }
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(field.value);
+      } else {
+        // Plain HTTP consoles lack the Clipboard API. Copy only on this click.
+        const copy = e => {
+          e.clipboardData.setData('text/plain', field.value);
+          e.preventDefault();
+        };
+        document.addEventListener('copy', copy);
+        try {
+          if (!document.execCommand('copy')) throw new Error();
+        } finally {
+          document.removeEventListener('copy', copy);
+        }
+      }
+      note.textContent = 'Copied. Keep it somewhere private.';
+    } catch {
+      note.textContent = 'Copy unavailable. Allow clipboard access or paste your own secret.';
+    }
+  };
+  async function save(clear) {
+    if (clear && !confirm('Clear the household secret and empty the peer census on this node?')) return;
+    if (!clear && !valid()) {
+      note.textContent = 'Enter exactly 64 hex characters.';
+      return;
+    }
+    for (const el of document.querySelectorAll('.secret input, .secret button')) el.disabled = true;
+    try {
+      const response = await fetch('/api/mesh?key=' + (clear ? '' : field.value), { method: 'POST' });
+      if (response.status === 401) { showLogin(true); return; }
+      const out = await response.json();
+      if (!response.ok || !out.ok) { note.textContent = 'Could not save the secret.'; return; }
+      for (const other of secretPanels) {
+        other.querySelector('input').value = '';
+        other.querySelector('[role=status]').textContent = clear ? 'Secret cleared.' : 'Secret saved.';
+      }
+      refreshLive();
+    } catch {
+      note.textContent = 'Could not confirm the change. Check the connection.';
+    } finally {
+      for (const el of document.querySelectorAll('.secret input, .secret button')) el.disabled = false;
+    }
+  }
+  panel.querySelector('.save').onclick = () => save(false);
+  panel.querySelector('.clear').onclick = () => save(true);
+}
+
 $('cxsave').onclick = async () => {
   await post('/api/census?mode=' + encodeURIComponent($('cxmode').value) +
              '&at=' + encodeURIComponent($('cxat').value) +
