@@ -50,6 +50,18 @@ static inline bool observore_jb_full(const observore_jbuf_t *jb)
     return jb->full;
 }
 
+/* Save jb->len before the comma that starts a row. If any write failed,
+ * discard the entire row but keep the full flag for the response tail. */
+static inline bool observore_jb_finish_row(observore_jbuf_t *jb, size_t start)
+{
+    if (jb->full) {
+        jb->len = start;
+        jb->buf[start] = '\0';
+        return false;
+    }
+    return true;
+}
+
 /* Write the closing sequence using the reserved bytes.  Always fits. */
 void observore_jb_close(observore_jbuf_t *jb, const char *tail);
 

@@ -7884,6 +7884,32 @@ static void test_json_builder(void)
     CHECK(json_balanced(small), "a full buffer must still close: '%s'", small);
     CHECK(strlen(small) < sizeof(small), "must not overrun");
 
+    /* Exercise every cut through the comma, label escapes and closing fields.
+     * Compare exact bytes, since balanced brackets can hide a trailing comma. */
+    for (int history = 0; history <= 1; history++) {
+        const char *head = history ? "{\"history\":[{}" : "{\"devices\":[{}";
+        const char *tail = history ? OBSERVORE_PEER_EVENTS_OMITTED_TAIL : "]}";
+        const char *row = ",{\"label\":\"a\\\"b\\\\c\",\"hits\":2}";
+        for (size_t cap = strlen(head) + strlen(tail) + 2; cap < sizeof(buf); cap++) {
+            memset(buf, '!', sizeof(buf));
+            observore_jb_init(&jb, buf, cap, strlen(tail));
+            observore_jb_printf(&jb, "%s", head);
+            const size_t start = jb.len;
+            observore_jb_printf(&jb, ",{\"label\":\"");
+            observore_jb_escape(&jb, "a\"b\\c");
+            observore_jb_printf(&jb, "\",\"hits\":2}");
+            const bool fits = strlen(head) + strlen(row) < jb.cap;
+            CHECK(observore_jb_finish_row(&jb, start) == fits, "row fit at %zu", cap);
+            CHECK(observore_jb_full(&jb) == !fits && strlen(buf) == jb.len,
+                  "cursor and terminator at %zu", cap);
+            observore_jb_close(&jb, observore_jb_full(&jb) ? tail : "]}");
+            char expected[128];
+            snprintf(expected, sizeof(expected), "%s%s%s", head, fits ? row : "",
+                     fits ? "]}" : tail);
+            CHECK(strcmp(buf, expected) == 0 && buf[cap] == '!', "cut at %zu: %s", cap, buf);
+        }
+    }
+
     /* The /api/history ending that says the peer events were left out. It is
      * longer than "]}", so the cursor has to be given its length as the reserve
      * or the closing would run past the buffer. A full body must still end in
