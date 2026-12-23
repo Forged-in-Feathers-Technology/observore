@@ -1661,6 +1661,20 @@ static void test_the_peer_table_keeps_to_itself(void)
           "and reports the same size when it writes");
     CHECK(observore_census_peer_blob(blob2, need - 1) == need,
           "too little room writes nothing and says what is needed");
+    for (int over = 0; over <= 1; over++) {
+        memcpy(blob2, blob, need);
+        blob2[8 + (over ? offsetof(observore_peer_census_entry_t, addr_over)
+                        : offsetof(observore_peer_census_entry_t, addr_n))] =
+            over ? 2 : OBSERVORE_CENSUS_ADDRS + 1;
+        CHECK(observore_census_peer_restore(blob2, need, key_a) &&
+              observore_census_peer_count() == 1,
+              "only the bad peer entry is discarded");
+        CHECK(observore_census_peer_blob(blob2, sizeof(blob2)) ==
+                  8 + sizeof(observore_peer_census_entry_t) &&
+              memcmp(blob2 + 8, blob + 8 + sizeof(observore_peer_census_entry_t),
+                     sizeof(observore_peer_census_entry_t)) == 0,
+              "the following peer entry survives intact");
+    }
     observore_census_init();
     CHECK(observore_census_peer_restore(blob, need, key_a),
           "its own blob restores under its own key");
@@ -3020,6 +3034,22 @@ static void test_the_census_counts_addresses_not_just_days(void)
     size_t len = observore_census_blob(blob, sizeof(blob));
     CHECK(len > 0 && len <= sizeof(blob), "the table serialises");
     CHECK(observore_census_blob(NULL, 0) == len, "and will say how much room it needs");
+
+    uint8_t damaged[4 + 2 * sizeof(observore_census_entry_t)];
+    for (int over = 0; over <= 1; over++) {
+        CHECK(observore_census_restore(blob, len), "restore the first entry");
+        observore_census_note(0xA2, 9002, a);
+        CHECK(observore_census_blob(damaged, sizeof(damaged)) == sizeof(damaged),
+              "two local entries");
+        damaged[4 + (over ? offsetof(observore_census_entry_t, addr_over)
+                          : offsetof(observore_census_entry_t, addr_n))] =
+            over ? 2 : OBSERVORE_CENSUS_ADDRS + 1;
+        CHECK(observore_census_restore(damaged, sizeof(damaged)) &&
+              observore_census_addresses(0xA1, NULL) == 0 &&
+              observore_census_addresses(0xA2, NULL) == 1 &&
+              observore_census_blob(NULL, 0) == len,
+              "only the damaged local entry is dropped");
+    }
 
     observore_census_init();
     int tracked = -1;
@@ -10139,8 +10169,13 @@ static void test_the_census_window_keeps_its_bounds(void)
     memset(&r, 0, sizeof(r));
     r.mode = OBSERVORE_CX_EXCHANGE;
     r.secs = 30;
-    r.sent = 40;
-    r.rounds = 6;
+    observore_cx_record_sent(&r, 0, false);
+    CHECK(!r.sent && !r.rounds, "a failed first frame sends nothing");
+    observore_cx_record_sent(&r, 8, false);
+    CHECK(r.sent == 8 && !r.rounds, "a partial round counts only completed entries");
+    observore_cx_record_sent(&r, 8, false);
+    observore_cx_record_sent(&r, 8, true);
+    CHECK(r.sent == 24 && r.rounds == 1, "only a whole round advances the round count");
     r.friends = 2;
     r.friend_node[0] = 0x3A7F;
     r.friend_node[1] = 0x91C2;
@@ -10149,7 +10184,7 @@ static void test_the_census_window_keeps_its_bounds(void)
     r.foreign = 3;
     size_t tn = observore_cx_result_text(&r, text, sizeof(text));
     CHECK(strcmp(text,
-                 "share, 30 s: sent 40 entries in 6 rounds, heard 2 (3A7F 91C2), "
+                 "share, 30 s: sent 24 entries, 1 full round, heard 2 (3A7F 91C2), "
                  "merged 12, rejected 1 bad tag, 0 day skew, 0 malformed, "
                  "3 other ESP-NOW") == 0,
           "an exchange window reads as the owner will see it: %s", text);
@@ -10182,12 +10217,13 @@ static void test_the_census_window_keeps_its_bounds(void)
     r.secs = 255;
     r.sent = r.merged = r.bad_tag = r.day_skew = r.malformed = r.foreign = 65535;
     r.rounds = 255;
+    r.version = r.self_id = 65535;
     r.friends = OBSERVORE_CX_FRIENDS_MAX;
     for (int i = 0; i < OBSERVORE_CX_FRIENDS_MAX; i++) {
         r.friend_node[i] = 0xFFFF;
     }
     tn = observore_cx_result_text(&r, text, sizeof(text));
-    CHECK(tn == strlen(text) && tn < sizeof(text) && strstr(text, "65535 other ESP-NOW") != NULL,
+    CHECK(tn == strlen(text) && tn < sizeof(text) && strstr(text, "65535 unsupported version, 65535 own id") != NULL,
           "the longest possible text fits with its terminator: %zu of %zu", tn,
           sizeof(text));
     char small[16];
@@ -10544,30 +10580,33 @@ static void test_the_band_says_the_census_is_on_the_air(void)
 {
     banner("the band says when the census is on the air");
 
+    const char *caution = observore_level_name(OBSERVORE_LEVEL_CAUTION);
+    const char *clear = observore_level_name(OBSERVORE_LEVEL_CLEAR);
+    const char *alert = observore_level_name(OBSERVORE_LEVEL_ALERT);
     char buf[40];
-    size_t n = observore_census_band_text(true, 18, "CAUTION", 12, buf, sizeof(buf));
-    CHECK(strcmp(buf, " CENSUS SHARE 18s  CAUTION 12") == 0 && n == strlen(buf),
+    size_t n = observore_census_band_text(true, 18, caution, 12, buf, sizeof(buf));
+    CHECK(strcmp(buf, " CENSUS SHARE 18s  caution 12") == 0 && n == strlen(buf),
           "sharing reads SHARE with the countdown, the level and the score: '%s'", buf);
-    n = observore_census_band_text(false, 18, "CLEAR", 0, buf, sizeof(buf));
-    CHECK(strcmp(buf, " CENSUS LISTEN 18s  CLEAR 0") == 0 && n == strlen(buf),
+    n = observore_census_band_text(false, 18, clear, 0, buf, sizeof(buf));
+    CHECK(strcmp(buf, " CENSUS LISTEN 18s  clear 0") == 0 && n == strlen(buf),
           "listening reads LISTEN: '%s'", buf);
-    n = observore_census_band_text(false, 30, "CAUTION", 99, buf, sizeof(buf));
+    n = observore_census_band_text(false, 30, caution, 99, buf, sizeof(buf));
     CHECK(n == 30 && strlen(buf) == 30,
           "the longest band is 30 characters, got %zu", n);
     CHECK(n <= 31, "the longest band fits the 31-column round panel");
-    CHECK(strstr(buf, "CAUTION 99") != NULL,
+    CHECK(strstr(buf, "caution 99") != NULL,
           "the level word and the score are the end of the line, so never the cut part");
-    n = observore_census_band_text(true, 1, "ALERT", 99, buf, sizeof(buf));
-    CHECK(strcmp(buf, " CENSUS SHARE 1s  ALERT 99") == 0 && n == strlen(buf),
+    n = observore_census_band_text(true, 1, alert, 99, buf, sizeof(buf));
+    CHECK(strcmp(buf, " CENSUS SHARE 1s  alert 99") == 0 && n == strlen(buf),
           "the last second reads 1s: '%s'", buf);
     n = observore_census_band_text(true, 18, NULL, 12, buf, sizeof(buf));
     CHECK(strcmp(buf, " CENSUS SHARE 18s  ? 12") == 0 && n == strlen(buf),
           "no level word reads a question mark: '%s'", buf);
     char small[8];
-    n = observore_census_band_text(true, 18, "CAUTION", 12, small, sizeof(small));
+    n = observore_census_band_text(true, 18, caution, 12, small, sizeof(small));
     CHECK(n == 7 && strlen(small) == 7 && strcmp(small, " CENSUS") == 0,
           "a short buffer is clamped and terminated: '%s' (%zu)", small, n);
-    CHECK(observore_census_band_text(true, 18, "CAUTION", 12, buf, 0) == 0,
+    CHECK(observore_census_band_text(true, 18, caution, 12, buf, 0) == 0,
           "no buffer, no text");
 
     n = observore_census_quiet_text(3, 1, buf, sizeof(buf));

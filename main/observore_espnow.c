@@ -192,7 +192,10 @@ static cx_item_t           s_item;
  * into a local and returns if it is NULL, so a frame that arrives after close
  * began finds nothing to write to. */
 static QueueHandle_t volatile s_rxq;
-static SemaphoreHandle_t      s_txdone;
+static QueueHandle_t volatile s_txdone;
+/* One outstanding broadcast at most. Only the main task touches these. */
+static uint8_t s_pending_entries;
+static bool s_pending_final;
 
 static observore_census_entry_t *s_send;     /* this node's census as of the window's day */
 static size_t                    s_send_n;
@@ -252,10 +255,9 @@ static void rx_cb(const esp_now_recv_info_t *info, const uint8_t *data, int data
 static void tx_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status)
 {
     (void)tx_info;
-    (void)status;
-    SemaphoreHandle_t s = s_txdone;
-    if (s) {
-        xSemaphoreGive(s);
+    QueueHandle_t q = s_txdone;
+    if (q) {
+        xQueueSend(q, &status, 0);
     }
 }
 
@@ -529,7 +531,8 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
     }
 
     s_rxq = cx_queue_create(OBSERVORE_CX_RXQ_LEN, sizeof(cx_item_t));
-    s_txdone = xSemaphoreCreateBinary();
+    s_txdone = xQueueCreate(1, sizeof(esp_now_send_status_t));
+    s_pending_entries = 0;
     s_send = heap_caps_malloc(sizeof(*s_send) * OBSERVORE_CENSUS_MAX, CX_WINDOW_CAPS);
     queued = true;
     if (!s_rxq || !s_txdone || !s_send) {
@@ -608,7 +611,7 @@ failed:
             cx_queue_delete(q);
         }
         if (s_txdone) {
-            vSemaphoreDelete(s_txdone);
+            vQueueDelete(s_txdone);
             s_txdone = NULL;
         }
         free(s_send);
@@ -673,8 +676,9 @@ done:
  * which is why the frame and plaintext buffers need no lock. A send error is
  * said once a window and ends the round, because a radio that refuses one frame
  * is not going to take the next seven. */
-static void send_round(void)
+static size_t send_round(void)
 {
+    size_t sent = 0;
     uint8_t chunks = observore_cx_plan(s_send_n);
     for (uint8_t i = 0; i < chunks; i++) {
         size_t first = 0;
@@ -705,10 +709,8 @@ static void send_round(void)
                 s_send_logged = true;
                 ESP_LOGW(TAG, "census frame could not be sealed (%d)", rc);
             }
-            return;
+            break;
         }
-        /* A stale completion from the frame before must not read as this one's. */
-        xSemaphoreTake(s_txdone, 0);
         esp_err_t err = esp_now_send(BROADCAST, s_frame,
                                      OBSERVORE_CX_HDR_LEN + ct_len + OBSERVORE_CX_TAG_LEN);
         if (err != ESP_OK) {
@@ -716,9 +718,33 @@ static void send_round(void)
                 s_send_logged = true;
                 ESP_LOGW(TAG, "census frame not sent: %s", esp_err_to_name(err));
             }
-            return;
+            break;
         }
-        xSemaphoreTake(s_txdone, pdMS_TO_TICKS(OBSERVORE_CX_SEND_WAIT_MS));
+        esp_now_send_status_t status;
+        if (xQueueReceive(s_txdone, &status, pdMS_TO_TICKS(OBSERVORE_CX_SEND_WAIT_MS)) != pdTRUE) {
+            /* End this round, but retain enough to credit a late success.
+             * No new broadcast may start until the callback arrives. */
+            s_pending_entries = count;
+            s_pending_final = i + 1 == chunks;
+            break;
+        }
+        if (status != ESP_NOW_SEND_SUCCESS) {
+            break;
+        }
+        sent += count;
+    }
+    return sent;
+}
+
+/* Called with the exchange lock. Never wait here, including at close. */
+static void collect_late_send(void)
+{
+    esp_now_send_status_t status;
+    if (s_pending_entries && xQueueReceive(s_txdone, &status, 0) == pdTRUE) {
+        if (status == ESP_NOW_SEND_SUCCESS) {
+            observore_cx_record_sent(&s_result, s_pending_entries, s_pending_final);
+        }
+        s_pending_entries = 0;
     }
 }
 
@@ -753,6 +779,10 @@ bool observore_espnow_step(int64_t now_us)
             s_result.foreign++;
             continue;
         }
+        if (shape == OBSERVORE_CX_FRAME_VERSION) {
+            s_result.version++;
+            continue;
+        }
         if (shape != OBSERVORE_CX_FRAME_OK) {
             s_result.malformed++;
             continue;
@@ -777,7 +807,8 @@ bool observore_espnow_step(int64_t now_us)
         /* Authentic. Only now are the sender's node, day, window and chunk
          * read. */
         if (hdr.node == self_id()) {
-            continue;                 /* our own frame does not come back, but the check is free */
+            s_result.self_id++;
+            continue;
         }
         if (!observore_cx_day_ok(hdr.day, s_day)) {
             s_result.day_skew++;
@@ -807,12 +838,16 @@ bool observore_espnow_step(int64_t now_us)
         }
     }
 
-    bool round_due = s_sharing && now_us >= s_next_round_us &&
+    collect_late_send();
+    bool round_due = s_sharing && !s_pending_entries && now_us >= s_next_round_us &&
                      now_us - s_opened_us < (int64_t)OBSERVORE_CX_LAST_ROUND_S * 1000000;
     if (round_due) {
-        send_round();
-        s_result.rounds++;
-        s_result.sent = (uint16_t)(s_result.sent + s_send_n);
+        /* Only the main task steps or closes the window. Its snapshot and
+         * queues stay alive while the Wi-Fi task reports each completion. */
+        CX_UNLOCK();
+        size_t sent = send_round();
+        CX_LOCK();
+        observore_cx_record_sent(&s_result, sent, sent == s_send_n);
         int64_t jitter_ms = (int64_t)(esp_random() % 2001) - 1000;
         s_next_round_us = now_us + (int64_t)OBSERVORE_CX_ROUND_S * 1000000 + jitter_ms * 1000;
     }
@@ -820,15 +855,15 @@ bool observore_espnow_step(int64_t now_us)
     return true;
 }
 
-void observore_espnow_close(int64_t now_us, bool interrupted)
+bool observore_espnow_close(int64_t now_us, bool interrupted)
 {
     if (!s_cx_lock) {
-        return;
+        return false;
     }
     CX_LOCK();
     if (!s_open) {
         CX_UNLOCK();
-        return;
+        return false;
     }
 
     /* Before anything else touches the radio: stopping Wi-Fi with ESP-NOW up is
@@ -845,7 +880,8 @@ void observore_espnow_close(int64_t now_us, bool interrupted)
         cx_queue_delete(q);
     }
     if (s_txdone) {
-        vSemaphoreDelete(s_txdone);
+        collect_late_send();
+        vQueueDelete(s_txdone);
         s_txdone = NULL;
     }
     free(s_send);
@@ -874,7 +910,14 @@ void observore_espnow_close(int64_t now_us, bool interrupted)
     s_result.closed_us = now_us;
     s_last_close_us = now_us;
     s_open = false;
+    CX_UNLOCK();
+    return true;
+}
 
+void observore_espnow_save_result(void)
+{
+    /* The main task is the only writer until the next open. Readers can
+     * already see the finished result while flash or the card is busy. */
     observore_census_peer_prune(s_day);
     /* At most one write a window, and only when the table changed. */
     if (observore_census_peer_take_changed()) {
@@ -885,10 +928,9 @@ void observore_espnow_close(int64_t now_us, bool interrupted)
     observore_cx_result_text(&s_result, text, sizeof(text));
     ESP_LOGI(TAG, "census window closed: %s", text);
     /* One card row a window, on the main task, like the log line. */
-    observore_sdlog_census(text, now_us);
+    observore_sdlog_census(text, s_result.closed_us);
     ESP_LOGI(TAG, "main task stack: %u bytes unused after the census window",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
-    CX_UNLOCK();
 }
 
 void observore_espnow_hold(bool hold)
@@ -1020,6 +1062,9 @@ void observore_espnow_status(int64_t now_us, observore_espnow_status_t *out)
         out->last_secs        = r.secs;
         out->last_left        = r.left_mode;
         out->last_sent        = r.sent;
+        out->last_rounds      = r.rounds;
+        out->last_version     = r.version;
+        out->last_self_id     = r.self_id;
         out->last_friends     = r.friends > OBSERVORE_CX_FRIENDS_MAX ? OBSERVORE_CX_FRIENDS_MAX
                                                                       : r.friends;
         for (uint8_t i = 0; i < out->last_friends; i++) {

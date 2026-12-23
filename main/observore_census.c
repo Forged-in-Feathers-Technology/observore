@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* One lock over both tables.
+/* One reader lock over both tables.
  *
  * The census is written by the main task and read by the HTTP task, the
  * display task and, with the exchange, the radio path's merges, and on the
@@ -102,6 +102,19 @@ typedef struct {
     census_peer_hdr_t             hdr;
     observore_peer_census_entry_t e[OBSERVORE_PEER_CENSUS_MAX];
 } census_peer_store_t;
+
+/* The peer table is also the NVS write buffer. Keep writers out during
+ * a commit without excluding the display or console. Always take the writer
+ * mutex before the census lock. Boot-time loading precedes all other tasks. */
+#ifdef OBSERVORE_HOST_TEST
+#define PEER_WRITE_LOCK()   do {} while (0)
+#define PEER_WRITE_UNLOCK() do {} while (0)
+#else
+static StaticSemaphore_t s_writer_buf;
+static SemaphoreHandle_t s_writer;
+#define PEER_WRITE_LOCK()   xSemaphoreTake(s_writer, portMAX_DELAY)
+#define PEER_WRITE_UNLOCK() xSemaphoreGive(s_writer)
+#endif
 
 /* Zero-initialised, with no version in the header until something writes it:
  * every path that writes the table or its blob sets the version first, and
@@ -204,6 +217,9 @@ void observore_census_init(void)
 #ifndef OBSERVORE_HOST_TEST
     if (!s_lock) {
         s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
+#if CONFIG_OBSERVORE_MESH_CENSUS
+        s_writer = xSemaphoreCreateMutexStatic(&s_writer_buf);
+#endif
     }
 #endif
     s_count = 0;
@@ -846,7 +862,15 @@ bool observore_census_restore(const void *blob, size_t len)
     if (src != (const void *)s_tab) {
         memcpy(s_tab, src, (size_t)hdr.count * sizeof(observore_census_entry_t));
     }
-    s_count = hdr.count;
+    /* Compact in place, including when NVS read directly into the table.
+     * A corrupt count must never become an array bound. */
+    s_count = 0;
+    for (size_t i = 0; i < hdr.count; i++) {
+        if (s_tab[i].addr_n > OBSERVORE_CENSUS_ADDRS || s_tab[i].addr_over > 1) {
+            continue;
+        }
+        s_tab[s_count++] = s_tab[i];
+    }
     CENSUS_UNLOCK();
     return true;
 }
@@ -1078,6 +1102,7 @@ observore_census_merge_t observore_census_peer_merge(uint16_t node, int my_day,
 
     observore_census_merge_t result = OBSERVORE_CENSUS_MERGE_SAME;
     observore_peer_census_entry_t before = {0};
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     observore_peer_census_entry_t *p = find_peer(in->id);
     if (p) {
@@ -1105,6 +1130,7 @@ observore_census_merge_t observore_census_peer_merge(uint16_t node, int my_day,
         }
     }
     CENSUS_UNLOCK();
+    PEER_WRITE_UNLOCK();
     return result;
 }
 
@@ -1113,6 +1139,7 @@ void observore_census_peer_prune(int day)
     if (day < 0 || day > OBSERVORE_CENSUS_DAY_MAX) {
         return;           /* with no day nothing is known to have aged out */
     }
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     size_t kept = 0;
     for (size_t i = 0; i < p_count; i++) {
@@ -1129,10 +1156,12 @@ void observore_census_peer_prune(int day)
         s_peer_changed = true;
     }
     CENSUS_UNLOCK();
+    PEER_WRITE_UNLOCK();
 }
 
 void observore_census_peer_forget(observore_census_forget_t why)
 {
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     if (p_count > 0) {
         s_peer_changed = true;
@@ -1141,6 +1170,7 @@ void observore_census_peer_forget(observore_census_forget_t why)
     memset(p_tab, 0, sizeof(p_tab));
     s_peer_forgot = why;
     CENSUS_UNLOCK();
+    PEER_WRITE_UNLOCK();
 }
 
 observore_census_forget_t observore_census_peer_forgot(void)
@@ -1222,6 +1252,7 @@ bool observore_census_peer_restore(const void *blob, size_t len,
      * report. It is not read, and the owner is told why it is gone. */
     bool keyed = shaped && check_equal(hdr.check, check);
     bool ok = false;
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     if (keyed) {
         const void *src = (const char *)blob + sizeof(hdr);
@@ -1229,7 +1260,15 @@ bool observore_census_peer_restore(const void *blob, size_t len,
             memcpy(p_tab, src,
                    (size_t)hdr.count * sizeof(observore_peer_census_entry_t));
         }
-        p_count = hdr.count;
+        /* Compact in place, including when NVS read directly into the table.
+         * A corrupt count must never become an array bound. */
+        p_count = 0;
+        for (size_t i = 0; i < hdr.count; i++) {
+            if (p_tab[i].addr_n > OBSERVORE_CENSUS_ADDRS || p_tab[i].addr_over > 1) {
+                continue;
+            }
+            p_tab[p_count++] = p_tab[i];
+        }
         s_peer.hdr.version = OBSERVORE_PEER_CENSUS_FORMAT;
         memcpy(s_peer.hdr.check, check, OBSERVORE_PEER_CENSUS_CHECK_LEN);
         ok = true;
@@ -1241,6 +1280,7 @@ bool observore_census_peer_restore(const void *blob, size_t len,
         }
     }
     CENSUS_UNLOCK();
+    PEER_WRITE_UNLOCK();
     return ok;
 }
 
@@ -1250,6 +1290,7 @@ bool observore_census_peer_rekey(const uint8_t check[OBSERVORE_PEER_CENSUS_CHECK
         return false;
     }
     bool emptied = false;
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     if (!check_equal(s_peer.hdr.check, check)) {
         /* Nothing was kept under the old secret when the table is empty, so
@@ -1263,6 +1304,7 @@ bool observore_census_peer_rekey(const uint8_t check[OBSERVORE_PEER_CENSUS_CHECK
         }
     }
     CENSUS_UNLOCK();
+    PEER_WRITE_UNLOCK();
     return emptied;
 }
 
@@ -1294,14 +1336,16 @@ void observore_census_peer_save(void)
 {
     /* No copy: the header already sits in front of the entries, as it does for
      * the local census. */
+    PEER_WRITE_LOCK();
     CENSUS_LOCK();
     s_peer.hdr.version = OBSERVORE_PEER_CENSUS_FORMAT;
     const observore_nvs_item_t item = {
         .key = "peercensus", .type = OBSERVORE_NVS_BLOB, .buf = &s_peer,
         .len = sizeof(census_peer_hdr_t) +
                (size_t)p_count * sizeof(observore_peer_census_entry_t)};
-    esp_err_t err = observore_nvs_write(&item, 1);
     CENSUS_UNLOCK();
+    esp_err_t err = observore_nvs_write(&item, 1);
+    PEER_WRITE_UNLOCK();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not save the peer census");
     }

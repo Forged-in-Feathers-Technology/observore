@@ -430,7 +430,8 @@ size_t observore_cx_result_text(const observore_cx_result_t *r, char *buf, size_
     PUT("%s, %u s%s: ", sends ? "share" : observore_cx_mode_name(r->mode),
         (unsigned)r->secs, r->interrupted ? ", interrupted" : "");
     if (sends) {
-        PUT("sent %u entries in %u rounds, ", (unsigned)r->sent, (unsigned)r->rounds);
+        PUT("sent %u entries, %u full round%s, ", (unsigned)r->sent,
+            (unsigned)r->rounds, r->rounds == 1 ? "" : "s");
     }
     PUT("heard %u", (unsigned)friends);
     if (friends > 0) {
@@ -443,6 +444,9 @@ size_t observore_cx_result_text(const observore_cx_result_t *r, char *buf, size_
     PUT(", merged %u, rejected %u bad tag, %u day skew, %u malformed, %u other ESP-NOW",
         (unsigned)r->merged, (unsigned)r->bad_tag, (unsigned)r->day_skew,
         (unsigned)r->malformed, (unsigned)r->foreign);
+    if (r->version || r->self_id) {
+        PUT(", %u unsupported version, %u own id", (unsigned)r->version, (unsigned)r->self_id);
+    }
 #undef PUT
     *p = '\0';
     return (size_t)(p - buf);

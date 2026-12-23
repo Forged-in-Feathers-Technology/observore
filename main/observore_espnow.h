@@ -42,7 +42,7 @@ void observore_espnow_init(void);
  * OBSERVORE_CX_RESULT_TEXT_LEN; observore_espnow.c asserts it under the option,
  * which keeps this header free of the option's types. */
 #define OBSERVORE_ESPNOW_FRIENDS  8
-#define OBSERVORE_ESPNOW_TEXT_LEN 224
+#define OBSERVORE_ESPNOW_TEXT_LEN 256
 
 /* The largest free block of internal memory a window needs to open; with less
  * it is skipped. Why this much is beside its use in observore_espnow.c. */
@@ -99,10 +99,12 @@ typedef struct observore_espnow_status_t {
     uint8_t  last_secs;
     uint8_t  last_left;
     uint16_t last_sent;
+    uint8_t  last_rounds;
     uint8_t  last_friends;
     uint16_t last_friend[OBSERVORE_ESPNOW_FRIENDS];
     uint16_t last_merged, last_bad_tag, last_day_skew, last_malformed, last_foreign;
-    uint16_t low_mem;            /* in the padding before the int64_t: no growth */
+    uint16_t last_version, last_self_id;
+    uint16_t low_mem;
     int64_t  last_closed_us;
     char     last_text[OBSERVORE_ESPNOW_TEXT_LEN];
 } observore_espnow_status_t;
@@ -201,11 +203,13 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
 bool observore_espnow_step(int64_t now_us);
 
 /* Close the window, idempotently. ESP-NOW is deinitialised first, before
- * anything else can touch the radio, and the result is fixed and logged with the
- * main task's unused stack. `interrupted` is the caller's way of saying the
- * window ended for a reason other than the clock, such as the owner's gesture
- * or a mode change underneath it. */
-void observore_espnow_close(int64_t now_us, bool interrupted);
+ * anything else can touch the radio. Returns true if a result was produced.
+ * `interrupted` means the window ended early, for example by owner request. */
+bool observore_espnow_close(int64_t now_us, bool interrupted);
+
+/* Main task only, once after a successful close, with the mode lock released
+ * and before another window opens. */
+void observore_espnow_save_result(void);
 
 /* Whether a window is open. Safe from any task. */
 bool observore_espnow_is_open(void);

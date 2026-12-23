@@ -126,6 +126,11 @@ for row in "${ROWS[@]}"; do
             # the radio path. Off: no such line and no such symbol.
             cfg="$OUT/$board/sdkconfig"
             map="$OUT/$board/observore.map"
+            if [[ ! -s "$map" ]]; then
+                echo "missing or empty observore.map"
+                fail+=("$board (no linker map)")
+                continue
+            fi
             has_opt=0; has_nvs=0; has_sym=0
             grep -qx 'CONFIG_OBSERVORE_MESH_CENSUS=y' "$cfg" && has_opt=1
             grep -qx 'CONFIG_NVS_ENCRYPTION=y' "$cfg" && has_nvs=1

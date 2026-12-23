@@ -335,20 +335,21 @@ size_t observore_census_blob(void *out, size_t cap);
 /* Replace the table wholesale, from a blob previously saved. A blob whose
  * header does not say this code wrote it, or whose length disagrees with its
  * own header, is refused: restoring half an entry is worse than starting
- * empty. Returns false if the blob was rejected. */
+ * empty. A valid blob keeps all entries whose address count and overflow
+ * flag are in range. Returns false if the blob was rejected. */
 bool observore_census_restore(const void *blob, size_t len);
 
 /* The band's text while a census window is open, written into `buf` with
  * snprintf semantics clamped to len - 1; returns the length written.
  *
- *   " CENSUS SHARE 18s  CAUTION 12"    exchange mode with something to send
- *   " CENSUS LISTEN 18s  CAUTION 12"   listening only, or nothing to send
+ *   " CENSUS SHARE 18s  caution 12"    exchange mode with something to send
+ *   " CENSUS LISTEN 18s  caution 12"   listening only, or nothing to send
  *
  * The level word and the score stay in it. A node in a window is still a
  * detector, and a transmission must not be a way to hide its verdict: the band
  * is the one place a person at the device cannot miss, so the announcement and
  * the verdict share it. One leading space, because the longest form (LISTEN, 30
- * seconds, CAUTION, 99) is 30 characters and the narrowest panel is 31 columns:
+ * seconds, caution, 99) is 30 characters and the narrowest panel is 31 columns:
  * the level word and the score are never the part that is cut. A NULL level
  * reads "?". Always compiled and pure, so the screen has no #if and the host
  * suite pins the wording. */
@@ -503,7 +504,8 @@ size_t observore_census_peer_blob(void *out, size_t cap);
  * too, emptied, and the reason recorded as FORGOT_SECRET: what another
  * household secret reported is not this household's. The check is stored with
  * the table either way. Restoring into the store itself skips the copy, as the
- * local restore does. Returns false when the blob was refused. */
+ * local restore does. Both discard individual entries with invalid address
+ * counts or overflow flags. Returns false when the blob was refused. */
 bool observore_census_peer_restore(const void *blob, size_t len,
                                    const uint8_t check[OBSERVORE_PEER_CENSUS_CHECK_LEN]);
 
