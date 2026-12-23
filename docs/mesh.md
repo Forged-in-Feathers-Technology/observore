@@ -302,7 +302,15 @@ answer rather than a shrug. The cost is stated rather than hidden: one
 compromised node compromises the tier, because every node holds the same
 secret.
 
-`POST /api/mesh?key=<64 hex characters>`, and an empty key clears it. Stored in
+In **Mesh warnings** or the census exchange panel, paste 64 hex characters
+or select **generate** to create a secret in the browser. Select **copy**
+before **save secret**, then paste the same secret on every other node.
+Saving clears both fields. **Clear secret** removes it from this node.
+Changing or clearing the secret empties this node's peer census and keeps
+its own observations. Use a trusted network because the console uses HTTP.
+
+The console uses `POST /api/mesh?key=<64 hex characters>`. An empty key
+clears it. The secret is stored in
 NVS and **never read back**, like the notifier tokens — `/api/status` reports
 `peers: {..., trusted, key}`, where `key` is only whether one is set. Nothing
 serves it, because a key served over the LAN is a key on the LAN, and until

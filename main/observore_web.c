@@ -494,6 +494,7 @@ static esp_err_t devices_handler(httpd_req_t *req)
 
     size_t written = 0;
     for (size_t i = 0; i < count; i++) {
+        const size_t row = jb.len;
         const observore_event_t *e = &snap[i];
         char macbuf[OBSERVORE_MAC_STR_LEN];
 
@@ -548,7 +549,7 @@ static esp_err_t devices_handler(httpd_req_t *req)
                                  ",\"census_from\":\"%s\"}",
                             census, census_mesh ? "true" : "false", census_from);
 
-        if (observore_jb_full(&jb)) {
+        if (!observore_jb_finish_row(&jb, row)) {
             ESP_LOGW(TAG, "device list truncated at %zu of %zu", written, count);
             break;
         }
@@ -558,15 +559,16 @@ static esp_err_t devices_handler(httpd_req_t *req)
     return send_json(req, s_body);
 }
 
-/* Read one query parameter.  Returns false when absent. */
-static bool query_param(httpd_req_t *req, const char *key, char *out, size_t len)
+/* Preserve the distinction between a missing field and a truncated one. */
+static esp_err_t read_param(httpd_req_t *req, const char *key, char *out, size_t len)
 {
     char query[256];
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
-        return false;
+    esp_err_t err = httpd_req_get_url_query_str(req, query, sizeof(query));
+    if (err == ESP_OK) {
+        err = httpd_query_key_value(query, key, out, len);
     }
-    if (httpd_query_key_value(query, key, out, len) != ESP_OK) {
-        return false;
+    if (err != ESP_OK) {
+        return err;
     }
     /* Values arrive percent-encoded; SSIDs routinely contain spaces. */
     char *w = out;
@@ -587,7 +589,12 @@ static bool query_param(httpd_req_t *req, const char *key, char *out, size_t len
         }
     }
     *w = '\0';
-    return true;
+    return ESP_OK;
+}
+
+static bool query_param(httpd_req_t *req, const char *key, char *out, size_t len)
+{
+    return read_param(req, key, out, len) == ESP_OK;
 }
 
 static esp_err_t ok(httpd_req_t *req)
@@ -626,6 +633,7 @@ static esp_err_t mutes_handler(httpd_req_t *req)
                         observore_mute_suppressed());
 
     for (size_t i = 0; i < n; i++) {
+        const size_t row = jb.len;
         observore_mute_rule_t r;
         if (!observore_mute_get(i, &r)) {
             break;   /* the list shrank under us */
@@ -674,7 +682,7 @@ static esp_err_t mutes_handler(httpd_req_t *req)
                                 st.suppressed, (unsigned)st.addresses,
                                 st.disabled ? "true" : "false");
         }
-        if (observore_jb_full(&jb)) {
+        if (!observore_jb_finish_row(&jb, row)) {
             ESP_LOGW(TAG, "mute list truncated at %zu of %zu", i, n);
             break;
         }
@@ -859,6 +867,7 @@ static esp_err_t history_handler(httpd_req_t *req)
     observore_jb_printf(&jb, "{\"history\":[");
 
     for (size_t i = 0; i < count; i++) {
+        const size_t row = jb.len;
         const observore_history_entry_t *e = &rows[i];
         char macbuf[OBSERVORE_MAC_STR_LEN];
         char first[24] = {0}, last[24] = {0};
@@ -885,7 +894,7 @@ static esp_err_t history_handler(httpd_req_t *req)
             e->rssi, e->hits, first, last,
             e->last_us ? "true" : "false");
 
-        if (observore_jb_full(&jb)) {
+        if (!observore_jb_finish_row(&jb, row)) {
             break;
         }
     }
@@ -945,6 +954,7 @@ static esp_err_t history_handler(httpd_req_t *req)
      * address, and still goes through the escaper. */
     bool window_written = false;
     if (!observore_jb_full(&jb) && jb.cap - jb.len > HISTORY_CENSUS_WINDOW_ROOM) {
+        const size_t start = jb.len;
 #if CONFIG_OBSERVORE_MESH_CENSUS
         const int64_t now_us = esp_timer_get_time();
         observore_espnow_status(now_us, &s_cx_status);
@@ -972,6 +982,7 @@ static esp_err_t history_handler(httpd_req_t *req)
             observore_jb_printf(&jb, "],\"census_window\":null");
             window_written = true;
         }
+        observore_jb_finish_row(&jb, start);
     }
     observore_jb_close(&jb, observore_jb_full(&jb)
                                ? OBSERVORE_PEER_EVENTS_OMITTED_TAIL
@@ -996,6 +1007,7 @@ static esp_err_t nearby_handler(httpd_req_t *req)
 
     size_t written = 0;
     for (size_t i = 0; i < count; i++) {
+        const size_t row = jb.len;
         const observore_event_t *e = &snap[i];
         char macbuf[OBSERVORE_MAC_STR_LEN];
         char last_iso[24];
@@ -1015,7 +1027,7 @@ static esp_err_t nearby_handler(httpd_req_t *req)
             e->fingerprint, e->rssi, e->hits,
             (now - e->last_seen_us) / 1000000, last_iso);
 
-        if (observore_jb_full(&jb)) {
+        if (!observore_jb_finish_row(&jb, row)) {
             ESP_LOGW(TAG, "nearby list truncated at %zu of %zu", written, count);
             break;
         }
@@ -1299,6 +1311,7 @@ static esp_err_t census_handler(httpd_req_t *req)
      * rows that are each consistent with themselves. */
     observore_census_row_t r;
     for (size_t i = 0; observore_census_row(i, day, &r); i++) {
+        const size_t row = jb.len;
         observore_jb_printf(&jb,
             "%s{\"id\":\"%08lx\",\"days\":%d,\"household\":%s"
             ",\"addresses\":%d,\"more\":%s,\"last_day\":%u"
@@ -1310,6 +1323,9 @@ static esp_err_t census_handler(httpd_req_t *req)
         jb_node_ids(&jb, r.from, r.from_n < OBSERVORE_CENSUS_FROM ? r.from_n
                                                                   : OBSERVORE_CENSUS_FROM);
         observore_jb_printf(&jb, "]}");
+        if (!observore_jb_finish_row(&jb, row)) {
+            break;
+        }
     }
     observore_jb_close(&jb, "]}");
     return send_json(req, body);
@@ -1326,8 +1342,18 @@ static esp_err_t census_handler(httpd_req_t *req)
  * safe. */
 static esp_err_t census_set_handler(httpd_req_t *req)
 {
-    char value[16];
-    if (query_param(req, "action", value, sizeof(value))) {
+    char value[16], mode[16], at[8], channel[8];
+    const esp_err_t action_result = read_param(req, "action", value, sizeof(value));
+    const esp_err_t mode_result = read_param(req, "mode", mode, sizeof(mode));
+    const esp_err_t at_result = read_param(req, "at", at, sizeof(at));
+    const esp_err_t channel_result = read_param(req, "channel", channel, sizeof(channel));
+    if (action_result == ESP_ERR_HTTPD_RESULT_TRUNC ||
+        mode_result == ESP_ERR_HTTPD_RESULT_TRUNC ||
+        at_result == ESP_ERR_HTTPD_RESULT_TRUNC ||
+        channel_result == ESP_ERR_HTTPD_RESULT_TRUNC) {
+        return fail(req, "value too long");
+    }
+    if (action_result == ESP_OK) {
         const char *why;
         if (strcmp(value, "now") == 0) {
             why = observore_espnow_request_now(esp_timer_get_time());
@@ -1339,10 +1365,9 @@ static esp_err_t census_set_handler(httpd_req_t *req)
         return why ? fail(req, why) : ok(req);
     }
 
-    char mode[16], at[8], channel[8];
-    const bool have_mode    = query_param(req, "mode", mode, sizeof(mode));
-    const bool have_at      = query_param(req, "at", at, sizeof(at));
-    const bool have_channel = query_param(req, "channel", channel, sizeof(channel));
+    const bool have_mode = mode_result == ESP_OK;
+    const bool have_at = at_result == ESP_OK;
+    const bool have_channel = channel_result == ESP_OK;
     if (!have_mode && !have_at && !have_channel) {
         return fail(req, "nothing to change: mode, at or channel");
     }
