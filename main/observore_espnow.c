@@ -193,7 +193,9 @@ static cx_item_t           s_item;
  * began finds nothing to write to. */
 static QueueHandle_t volatile s_rxq;
 static QueueHandle_t volatile s_txdone;
-static bool s_tx_timeout;
+/* One outstanding broadcast at most. Only the main task touches these. */
+static uint8_t s_pending_entries;
+static bool s_pending_final;
 
 static observore_census_entry_t *s_send;     /* this node's census as of the window's day */
 static size_t                    s_send_n;
@@ -530,7 +532,7 @@ observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode)
 
     s_rxq = cx_queue_create(OBSERVORE_CX_RXQ_LEN, sizeof(cx_item_t));
     s_txdone = xQueueCreate(1, sizeof(esp_now_send_status_t));
-    s_tx_timeout = false;
+    s_pending_entries = 0;
     s_send = heap_caps_malloc(sizeof(*s_send) * OBSERVORE_CENSUS_MAX, CX_WINDOW_CAPS);
     queued = true;
     if (!s_rxq || !s_txdone || !s_send) {
@@ -720,9 +722,10 @@ static size_t send_round(void)
         }
         esp_now_send_status_t status;
         if (xQueueReceive(s_txdone, &status, pdMS_TO_TICKS(OBSERVORE_CX_SEND_WAIT_MS)) != pdTRUE) {
-            /* A late callback cannot be matched to a later broadcast. Keep
-             * listening but send nothing more until the next window. */
-            s_tx_timeout = true;
+            /* End this round, but retain enough to credit a late success.
+             * No new broadcast may start until the callback arrives. */
+            s_pending_entries = count;
+            s_pending_final = i + 1 == chunks;
             break;
         }
         if (status != ESP_NOW_SEND_SUCCESS) {
@@ -731,6 +734,18 @@ static size_t send_round(void)
         sent += count;
     }
     return sent;
+}
+
+/* Called with the exchange lock. Never wait here, including at close. */
+static void collect_late_send(void)
+{
+    esp_now_send_status_t status;
+    if (s_pending_entries && xQueueReceive(s_txdone, &status, 0) == pdTRUE) {
+        if (status == ESP_NOW_SEND_SUCCESS) {
+            observore_cx_record_sent(&s_result, s_pending_entries, s_pending_final);
+        }
+        s_pending_entries = 0;
+    }
 }
 
 bool observore_espnow_step(int64_t now_us)
@@ -823,7 +838,8 @@ bool observore_espnow_step(int64_t now_us)
         }
     }
 
-    bool round_due = s_sharing && !s_tx_timeout && now_us >= s_next_round_us &&
+    collect_late_send();
+    bool round_due = s_sharing && !s_pending_entries && now_us >= s_next_round_us &&
                      now_us - s_opened_us < (int64_t)OBSERVORE_CX_LAST_ROUND_S * 1000000;
     if (round_due) {
         /* Only the main task steps or closes the window. Its snapshot and
@@ -831,7 +847,7 @@ bool observore_espnow_step(int64_t now_us)
         CX_UNLOCK();
         size_t sent = send_round();
         CX_LOCK();
-        observore_cx_record_round(&s_result, sent, s_send_n);
+        observore_cx_record_sent(&s_result, sent, sent == s_send_n);
         int64_t jitter_ms = (int64_t)(esp_random() % 2001) - 1000;
         s_next_round_us = now_us + (int64_t)OBSERVORE_CX_ROUND_S * 1000000 + jitter_ms * 1000;
     }
@@ -864,6 +880,7 @@ bool observore_espnow_close(int64_t now_us, bool interrupted)
         cx_queue_delete(q);
     }
     if (s_txdone) {
+        collect_late_send();
         vQueueDelete(s_txdone);
         s_txdone = NULL;
     }

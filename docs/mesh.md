@@ -581,8 +581,9 @@ A node with nothing to share sends nothing.
 **Sent** counts entries in frames the radio confirmed sending. A full round
 means every chunk of the snapshot was sent. If a round stops partway through,
 its confirmed entries still count. A broadcast cannot tell you who received
-it. If the radio takes too long to confirm a frame, the node listens for the
-rest of the window to avoid confusing a late confirmation with a new send.
+it. If a confirmation is late, the node keeps listening and holds off
+further sends until it arrives. A success reported before the window closes
+still counts.
 Frames carrying an unsupported protocol version have their own count so a
 mixed-version household can distinguish them from malformed frames.
 

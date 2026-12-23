@@ -10169,11 +10169,12 @@ static void test_the_census_window_keeps_its_bounds(void)
     memset(&r, 0, sizeof(r));
     r.mode = OBSERVORE_CX_EXCHANGE;
     r.secs = 30;
-    observore_cx_record_round(&r, 0, 8);
+    observore_cx_record_sent(&r, 0, false);
     CHECK(!r.sent && !r.rounds, "a failed first frame sends nothing");
-    observore_cx_record_round(&r, 8, 16);
+    observore_cx_record_sent(&r, 8, false);
     CHECK(r.sent == 8 && !r.rounds, "a partial round counts only completed entries");
-    observore_cx_record_round(&r, 16, 16);
+    observore_cx_record_sent(&r, 8, false);
+    observore_cx_record_sent(&r, 8, true);
     CHECK(r.sent == 24 && r.rounds == 1, "only a whole round advances the round count");
     r.friends = 2;
     r.friend_node[0] = 0x3A7F;

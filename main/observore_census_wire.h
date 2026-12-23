@@ -492,11 +492,11 @@ typedef struct observore_cx_result_t {
 } observore_cx_result_t;
 
 /* A partial round still sent its completed chunks. */
-static inline void observore_cx_record_round(observore_cx_result_t *r,
-                                              size_t sent, size_t planned)
+static inline void observore_cx_record_sent(observore_cx_result_t *r,
+                                             size_t sent, bool completed_round)
 {
     r->sent += sent;
-    if (sent && sent == planned) {
+    if (sent && completed_round) {
         r->rounds++;
     }
 }
