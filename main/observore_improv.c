@@ -447,6 +447,12 @@ static void handle_wifi_settings(const uint8_t *data, size_t len)
     bool joined = observore_wifi_set_mode(OBSERVORE_MODE_UPLINK) == ESP_OK &&
                   observore_wifi_uplink_connected();
 #if CONFIG_OBSERVORE_MESH_CENSUS
+    /* A timed-out join can leave an association in flight even though the
+     * reported mode is still patrol. Reapply patrol to stop the driver and
+     * clear its station config before a window can take the channel. */
+    if (!joined && observore_wifi_set_mode(OBSERVORE_MODE_PATROL) != ESP_OK) {
+        ESP_LOGW(TAG, "could not restore patrol after the failed join");
+    }
     /* Released before either answer, and before handle_rpc() lets the hold go:
      * the other order lets the main task open a window over the join that
      * just ended. */
