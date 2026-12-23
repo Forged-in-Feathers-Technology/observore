@@ -115,11 +115,6 @@ void observore_update_check_now(void)
 
 bool observore_update_check_pending(void) { return s_check_pending; }
 
-/* Read the whole document into one buffer.
- *
- * esp_http_client_read_response() is used rather than the event callback
- * because the document is small and known, and a callback would have to
- * reassemble it across chunks anyway. */
 /* Read the manifest as it arrives, keeping only a window of it.
  *
  * The device wants exactly one string out of this document -- the version --
@@ -137,8 +132,61 @@ bool observore_update_check_pending(void) { return s_check_pending; }
  * change nobody connected to the firmware.
  *
  * Streaming removes all of it. The document can be any size, the field can be
- * anywhere in it, and the memory is 768 bytes on the stack instead of 2 KB of
- * static -- so the boards with the least RAM get some back. */
+ * anywhere in it. Keep the scanner and read buffer in their own stack
+ * frame so they are never live during the TLS handshake. Inlining this
+ * back into fetch_version would put them on the main task's stack while
+ * esp_http_client_open is still verifying the certificate. */
+static esp_err_t __attribute__((noinline))
+read_manifest_version(esp_http_client_handle_t c, char *out, size_t out_len)
+{
+    observore_json_scan_t scan;
+    observore_json_scan_init(&scan);
+
+    char piece[256];
+    size_t total = 0;
+    int got;
+    /* Drained to the end even once the field is found, rather than closing on
+     * a half-read body: the scanner ignores further bytes, and a connection
+     * dropped mid-response is a thing the far end has to clean up. The
+     * documents here are kilobytes. */
+    while ((got = esp_http_client_read(c, piece, sizeof(piece))) > 0) {
+        total += (size_t)got;
+        observore_json_scan(&scan, "version", piece, (size_t)got);
+        if (total > MANIFEST_SANE_MAX) {
+            /* Something is wrong at the far end: a captive portal, an error
+             * page, a redirect loop served as a body. Stopping is better than
+             * reading a megabyte through a radio to find no version in it. */
+            snprintf(s_error, sizeof(s_error),
+                     "manifest is longer than %d bytes", MANIFEST_SANE_MAX);
+            return ESP_ERR_INVALID_SIZE;
+        }
+    }
+
+    if (total == 0) {
+        snprintf(s_error, sizeof(s_error), "empty response");
+        return ESP_FAIL;
+    }
+    if (!scan.found) {
+        snprintf(s_error, sizeof(s_error), "no version in the manifest");
+        return ESP_FAIL;
+    }
+    /* Refused rather than truncated. A version is compared against the
+     * running one to decide whether to install an image; half a version
+     * string compares as a different release, which is the one outcome worse
+     * than not checking. The compiler spotted this -- the scanner's field is
+     * wider than the caller's -- and the answer is not a bigger buffer. */
+    if (strlen(scan.value) >= out_len) {
+        snprintf(s_error, sizeof(s_error), "version string is too long (%u)",
+                 (unsigned)strlen(scan.value));
+        return ESP_FAIL;
+    }
+    /* memcpy rather than snprintf: the length is checked immediately above,
+     * so the copy is provably bounded -- which snprintf's own truncation
+     * behaviour would hide rather than prevent. */
+    memcpy(out, scan.value, strlen(scan.value) + 1);
+    return ESP_OK;
+}
+
 static esp_err_t fetch_version(char *out, size_t out_len)
 {
     esp_http_client_config_t cfg = {
@@ -169,56 +217,10 @@ static esp_err_t fetch_version(char *out, size_t out_len)
         return ESP_FAIL;
     }
 
-    observore_json_scan_t scan;
-    observore_json_scan_init(&scan);
-
-    char piece[256];
-    size_t total = 0;
-    int got;
-    /* Drained to the end even once the field is found, rather than closing on
-     * a half-read body: the scanner ignores further bytes, and a connection
-     * dropped mid-response is a thing the far end has to clean up. The
-     * documents here are kilobytes. */
-    while ((got = esp_http_client_read(c, piece, sizeof(piece))) > 0) {
-        total += (size_t)got;
-        observore_json_scan(&scan, "version", piece, (size_t)got);
-        if (total > MANIFEST_SANE_MAX) {
-            /* Something is wrong at the far end: a captive portal, an error
-             * page, a redirect loop served as a body. Stopping is better than
-             * reading a megabyte through a radio to find no version in it. */
-            snprintf(s_error, sizeof(s_error),
-                     "manifest is longer than %d bytes", MANIFEST_SANE_MAX);
-            esp_http_client_close(c);
-            esp_http_client_cleanup(c);
-            return ESP_ERR_INVALID_SIZE;
-        }
-    }
+    err = read_manifest_version(c, out, out_len);
     esp_http_client_close(c);
     esp_http_client_cleanup(c);
-
-    if (total == 0) {
-        snprintf(s_error, sizeof(s_error), "empty response");
-        return ESP_FAIL;
-    }
-    if (!scan.found) {
-        snprintf(s_error, sizeof(s_error), "no version in the manifest");
-        return ESP_FAIL;
-    }
-    /* Refused rather than truncated. A version is compared against the
-     * running one to decide whether to install an image; half a version
-     * string compares as a different release, which is the one outcome worse
-     * than not checking. The compiler spotted this -- the scanner's field is
-     * wider than the caller's -- and the answer is not a bigger buffer. */
-    if (strlen(scan.value) >= out_len) {
-        snprintf(s_error, sizeof(s_error), "version string is too long (%u)",
-                 (unsigned)strlen(scan.value));
-        return ESP_FAIL;
-    }
-    /* memcpy rather than snprintf: the length is checked immediately above,
-     * so the copy is provably bounded -- which snprintf's own truncation
-     * behaviour would hide rather than prevent. */
-    memcpy(out, scan.value, strlen(scan.value) + 1);
-    return ESP_OK;
+    return err;
 }
 
 /* What the TLS handshake behind a check needs, measured rather than chosen.
