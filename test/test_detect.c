@@ -10171,6 +10171,344 @@ static void test_the_census_window_keeps_its_bounds(void)
           "a short buffer is clamped and terminated");
     CHECK(observore_cx_result_text(&r, small, 0) == 0, "no buffer, no text");
 }
+
+/* A scheduled day is spent only by a window that opened. Deciding that one is
+ * due marks nothing, and an attempt that ended without opening waits out the
+ * day rather than being decided again on every pass. */
+static void test_a_window_is_spent_only_when_it_opened(void)
+{
+    banner("a window is spent only when it opened");
+
+    observore_cx_when_t w;
+    memset(&w, 0, sizeof(w));
+    w.clock_valid = true;
+    w.today = 9002;
+    w.sod = 12600;
+    w.at_min = OBSERVORE_CX_AT_DEFAULT;
+    w.last_day = 9001;
+    w.now_us = SECS(100000);
+    w.mode = OBSERVORE_CX_EXCHANGE;
+    w.have_secret = true;
+
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "with nothing tried, 03:30:00 is due");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "and deciding it twice changes nothing");
+    w.tried_today = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT,
+          "a day whose attempt ended without opening waits");
+    CHECK(observore_cx_seconds_until(&w) == 86400,
+          "and its next window is a day away, got %ld", observore_cx_seconds_until(&w));
+    w.tried_today = false;
+    CHECK(observore_cx_seconds_until(&w) == 0, "an untried day is due now");
+
+    observore_cx_tries_t t;
+    observore_cx_tries_reset(&t);
+    observore_cx_tries_fill(&t, &w);
+    CHECK(!w.tried_today, "a fresh record has tried nothing");
+    CHECK(!observore_cx_tries_refused(&t, &w, false),
+          "an attempt that failed ends the day");
+    observore_cx_tries_fill(&t, &w);
+    CHECK(w.tried_today, "so today reads as tried");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT, "and waits");
+    w.today = 9003;
+    observore_cx_tries_fill(&t, &w);
+    CHECK(!w.tried_today, "the next census day starts untried");
+}
+
+/* Fill a decision's inputs for a node whose window is at 03:30, `off` seconds
+ * after the window time, from the retry record `t`. */
+static void cx_test_when(observore_cx_when_t *w, const observore_cx_tries_t *t,
+                         int off, int64_t now_us)
+{
+    memset(w, 0, sizeof(*w));
+    w->clock_valid = true;
+    w->today = 9002;
+    w->sod = OBSERVORE_CX_AT_DEFAULT * 60 + off;
+    w->at_min = OBSERVORE_CX_AT_DEFAULT;
+    w->last_day = 9001;
+    w->now_us = now_us;
+    w->mode = OBSERVORE_CX_EXCHANGE;
+    w->have_secret = true;
+    observore_cx_tries_fill(t, w);
+}
+
+/* A board without the 8 KB block refuses its window. It stays in patrol and
+ * tries once more ten seconds later, only when that lands inside the grace, and
+ * only once a day, however the attempts are interleaved with another task's
+ * hold on the radio. */
+static void test_low_memory_retries_once(void)
+{
+    banner("low memory retries once, inside the grace");
+
+    observore_cx_when_t w;
+    observore_cx_tries_t t;
+    const int64_t t0 = SECS(100000);
+
+    CHECK(OBSERVORE_CX_RETRY_BACKOFF_S == 10, "the backoff is ten seconds");
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 0, t0);
+    CHECK(w.retry_at_us == 0 && !w.tried_today,
+          "with no attempt, retry or refused day the decision is the old one");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED, "due at the window time");
+
+    /* The first refusal, five seconds in, arms the retry. */
+    cx_test_when(&w, &t, 5, t0);
+    CHECK(observore_cx_tries_refused(&t, &w, true), "a low-memory refusal arms a retry");
+    CHECK(t.retry_at_us == t0 + SECS(10), "ten seconds after the refusal");
+    CHECK(t.tried_day == -1, "and the day is not ended");
+    cx_test_when(&w, &t, 14, t0 + SECS(10) - 1);
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT_RETRY,
+          "one microsecond before the retry is due it waits");
+    cx_test_when(&w, &t, 15, t0 + SECS(10));
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "exactly when it is due the window is asked for again");
+    CHECK(!observore_cx_tries_refused(&t, &w, true), "the retry refused too ends the day");
+    cx_test_when(&w, &t, 15, t0 + SECS(10));
+    CHECK(w.tried_today && w.retry_at_us == 0, "tried, and nothing left to retry");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT, "so the day waits");
+
+    /* Adjacency: a first refusal at +9 still has room, one at +10 does not. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 9, t0);
+    CHECK(observore_cx_tries_refused(&t, &w, true), "a refusal at +9 arms a retry for +19");
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 10, t0);
+    CHECK(!observore_cx_tries_refused(&t, &w, true), "a refusal at +10 cannot be retried in time");
+    cx_test_when(&w, &t, 10, t0);
+    CHECK(w.tried_today, "and ends the day");
+
+    /* Another kind of failure arms nothing. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    CHECK(!observore_cx_tries_refused(&t, &w, false), "a failure that is not low memory");
+    CHECK(t.retry_at_us == 0 && t.tried_day == 9002, "ends the day without a retry");
+
+    /* A hold drops the retry without using it up. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    CHECK(observore_cx_tries_refused(&t, &w, true), "armed");
+    observore_cx_tries_held(&t);
+    cx_test_when(&w, &t, 12, t0 + SECS(7));
+    CHECK(t.retry_at_us == 0 && !w.tried_today, "a hold drops the retry and settles nothing");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "inside the grace the day is asked for again");
+    CHECK(!observore_cx_tries_refused(&t, &w, true),
+          "and that attempt, refused, gets no second retry");
+    cx_test_when(&w, &t, 12, t0 + SECS(7));
+    CHECK(w.tried_today && t.retry_at_us == 0, "the day ends");
+
+    /* A day left unsettled is ended when the grace ends, held or lapsed. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    cx_test_when(&w, &t, 19, t0 + SECS(14));
+    observore_cx_tries_settle(&t, &w, observore_cx_decide(&w));
+    CHECK(t.retry_at_us != 0, "still pending inside the grace: settle leaves it");
+    cx_test_when(&w, &t, OBSERVORE_CX_GRACE_S, t0 + SECS(15));
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_WAIT, "at +20 the grace is over");
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    cx_test_when(&w, &t, 20, t0 + SECS(15));
+    CHECK(w.tried_today && w.retry_at_us == 0, "a retry that lapsed ends its day");
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.tried_day == 9002 && t.retry_at_us == 0, "and a second settle changes nothing");
+
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    cx_test_when(&w, &t, 25, t0 + SECS(25));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    cx_test_when(&w, &t, 25, t0 + SECS(25));
+    CHECK(w.tried_today, "a retry the hold dropped ends the day too once the grace is over");
+
+    /* Other decisions: drop a pending retry without ending the day. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT_RETRY);
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_OPEN_SCHEDULED);
+    CHECK(t.retry_at_us != 0, "waiting for the retry, or about to try it, keeps it");
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_SKIP_OFF);
+    cx_test_when(&w, &t, 6, t0 + SECS(1));
+    CHECK(t.retry_at_us == 0 && !w.tried_today, "the exchange turned off drops it, the day stays open");
+
+    /* The census day moves on with the clock valid. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    w.today = 9003;
+    w.sod = 100;
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.tried_day == 9002 && t.retry_at_us == 0, "the day that moved on is ended");
+    observore_cx_tries_fill(&t, &w);
+    CHECK(!w.tried_today, "and the new day starts untried");
+
+    /* A window that opened settles everything. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_opened(&t);
+    cx_test_when(&w, &t, 20, t0 + SECS(15));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(!w.tried_today && w.retry_at_us == 0, "an opened window leaves nothing to end");
+
+    /* A hand-opened request is honoured during the backoff. */
+    observore_cx_tries_reset(&t);
+    cx_test_when(&w, &t, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    cx_test_when(&w, &t, 8, t0 + SECS(3));
+    w.manual = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_NOW, "a hand-open skips the backoff");
+}
+
+/* The same inputs on another census day. */
+static void cx_test_day(observore_cx_when_t *w, const observore_cx_tries_t *t,
+                        int day, int off, int64_t now_us)
+{
+    cx_test_when(w, t, off, now_us);
+    w->today = day;
+    w->last_day = 9000;
+    observore_cx_tries_fill(t, w);
+}
+
+/* One scheduled day refused for low memory whose retry is refused too. */
+static void cx_test_refused_day(observore_cx_tries_t *t, int day)
+{
+    observore_cx_when_t w;
+    cx_test_day(&w, t, day, 5, SECS(100000));
+    observore_cx_tries_refused(t, &w, true);
+    cx_test_day(&w, t, day, 15, SECS(100010));
+    observore_cx_tries_refused(t, &w, true);
+}
+
+/* A board that never has the memory block gives up after three days in a row,
+ * says so, and starts again when the owner does something about it. A retry
+ * that never got to run counts the same as one that failed, so a starved board
+ * still stops, whatever order a hold and the end of the grace arrive in. */
+static void test_low_memory_stops_after_three_days(void)
+{
+    banner("three refused days stop the window, and the owner can restart it");
+
+    observore_cx_when_t w;
+    observore_cx_tries_t t;
+    const int64_t t0 = SECS(100000);
+
+    CHECK(OBSERVORE_CX_GIVE_UP_DAYS == 3, "three days");
+    CHECK(strcmp(OBSERVORE_CX_GIVEN_UP_TEXT,
+                 "stopped: 3 days in a row without enough free memory") == 0,
+          "the console text is '%s'", OBSERVORE_CX_GIVEN_UP_TEXT);
+    CHECK(strpbrk(OBSERVORE_CX_GIVEN_UP_TEXT, "\"\\") == NULL,
+          "and carries neither a quote nor a backslash");
+
+    observore_cx_tries_reset(&t);
+    cx_test_refused_day(&t, 9002);
+    cx_test_refused_day(&t, 9003);
+    cx_test_day(&w, &t, 9004, 0, t0);
+    CHECK(w.low_days == 2, "two refused days make two, got %u", (unsigned)w.low_days);
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "the third day is still tried");
+    cx_test_refused_day(&t, 9004);
+    cx_test_day(&w, &t, 9005, 0, t0);
+    CHECK(w.low_days == 3, "the third makes three");
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP, "and the window stops");
+    CHECK(observore_cx_seconds_until(&w) == -1, "with no next window to show");
+    w.tried_today = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP,
+          "even on the day it gave up on");
+    w.manual = true;
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_OPEN_NOW,
+          "a hand-opened window is still honoured");
+
+    /* Restarting. */
+    observore_cx_tries_t u = t;
+    observore_cx_tries_reset(&u);
+    cx_test_day(&w, &u, 9005, 0, t0);
+    CHECK(w.low_days == 0 && observore_cx_decide(&w) == OBSERVORE_CX_OPEN_SCHEDULED,
+          "a reboot, a hand-open or saved settings bring the window back");
+    u = t;
+    observore_cx_tries_opened(&u);
+    CHECK(u.low_days == 0, "so does a window that opened");
+
+    /* A failure that is not low memory, and a hold, neither count nor reset. */
+    observore_cx_tries_reset(&t);
+    cx_test_refused_day(&t, 9002);
+    cx_test_refused_day(&t, 9003);
+    cx_test_day(&w, &t, 9004, 5, t0);
+    observore_cx_tries_refused(&t, &w, false);
+    CHECK(t.low_days == 2, "a day that failed another way changes nothing");
+    cx_test_day(&w, &t, 9005, 5, t0);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9005, 25, t0 + SECS(25));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 2, "nor does a day that was only held off");
+    cx_test_refused_day(&t, 9006);
+    CHECK(t.low_days == 3, "the next low-memory day makes three");
+
+    /* A first refusal too late to retry still counts. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 10, t0);
+    CHECK(!observore_cx_tries_refused(&t, &w, true) && t.low_days == 1,
+          "a refusal at +10 counts the day");
+
+    /* A retry that lapsed counts once. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    CHECK(t.low_days == 0, "armed, the day is not counted yet");
+    cx_test_day(&w, &t, 9002, 20, t0 + SECS(15));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the lapsed retry counts the day, got %u", (unsigned)t.low_days);
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "once");
+
+    /* A retry a hold dropped counts when the grace ends. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    CHECK(t.low_days == 0, "the hold itself counts nothing");
+    cx_test_day(&w, &t, 9002, 25, t0 + SECS(25));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the grace ending on it counts once");
+
+    /* The hold clears inside the grace: a fresh attempt settles the day. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9002, 12, t0 + SECS(7));
+    observore_cx_tries_refused(&t, &w, true);
+    CHECK(t.low_days == 1, "a fresh attempt refused for low memory adds one, not two");
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    observore_cx_tries_held(&t);
+    cx_test_day(&w, &t, 9002, 12, t0 + SECS(7));
+    observore_cx_tries_refused(&t, &w, false);
+    CHECK(t.low_days == 1, "and one that failed another way still counts the earlier refusal");
+
+    /* Three days starved of their retry give up. */
+    observore_cx_tries_reset(&t);
+    for (int day = 9002; day < 9005; day++) {
+        cx_test_day(&w, &t, day, 5, t0);
+        observore_cx_tries_refused(&t, &w, true);
+        cx_test_day(&w, &t, day, 20, t0 + SECS(15));
+        observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    }
+    cx_test_day(&w, &t, 9005, 0, t0);
+    CHECK(observore_cx_decide(&w) == OBSERVORE_CX_SKIP_GIVEN_UP,
+          "three lapsed days give up");
+
+    /* A day left unsettled when the census day moves on is counted by the
+     * next settle. */
+    observore_cx_tries_reset(&t);
+    cx_test_day(&w, &t, 9002, 5, t0);
+    observore_cx_tries_refused(&t, &w, true);
+    cx_test_day(&w, &t, 9003, 100, t0 + SECS(86400));
+    observore_cx_tries_settle(&t, &w, OBSERVORE_CX_WAIT);
+    CHECK(t.low_days == 1, "the day that moved on is counted");
+}
 #endif
 
 /* The band says when the census is on the air, and the narrowest panel holds
@@ -10260,6 +10598,9 @@ int main(void)
 #if CONFIG_OBSERVORE_MESH_CENSUS
     test_a_census_frame_reads_back();
     test_the_census_window_keeps_its_bounds();
+    test_a_window_is_spent_only_when_it_opened();
+    test_low_memory_retries_once();
+    test_low_memory_stops_after_three_days();
 #endif
     test_the_band_says_the_census_is_on_the_air();
     test_one_finger_is_one_tap();

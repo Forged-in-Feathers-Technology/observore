@@ -909,6 +909,11 @@ function renderExchange(c) {
   } else {
     line += ' · ' + (x.blocked === 'off' ? 'no window while it is off'
                                                 : 'no window: ' + x.blocked);
+    // After three days refused for memory the node stops leaving its network;
+    // there is no button for this, only a way to say how to start it again.
+    if (x.blocked.startsWith('stopped:')) {
+      line += ' · reboot, or open a window by hand, to try again';
+    }
   }
   line += ' · channel ' + x.channel;
   // One evening can count as two days if two nodes draw the line between days

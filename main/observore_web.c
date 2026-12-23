@@ -93,6 +93,17 @@ static observore_event_t *s_snap;
 static size_t             s_snap_cap;
 static char              *s_body;
 static size_t             s_body_cap;
+#if CONFIG_OBSERVORE_MESH_CENSUS
+/* The exchange's status, about three hundred bytes, for the two handlers that
+ * report it (the history listing and the census page). One copy serves both
+ * for the reason s_body is shared: the server dispatches requests from a single
+ * task, and there is one server instance, plain or TLS, never both. Each
+ * handler fills it in full before it reads a field, and
+ * observore_espnow_status() starts by clearing its output, so nothing carries
+ * over from the other request. The screen keeps a copy of its own, because
+ * ui_task is another task and sharing this one would race. */
+static observore_espnow_status_t s_cx_status;
+#endif
 
 /* The body buffer, taken on its own.
  *
@@ -935,24 +946,24 @@ static esp_err_t history_handler(httpd_req_t *req)
     bool window_written = false;
     if (!observore_jb_full(&jb) && jb.cap - jb.len > HISTORY_CENSUS_WINDOW_ROOM) {
 #if CONFIG_OBSERVORE_MESH_CENSUS
-        static observore_espnow_status_t cx;
         const int64_t now_us = esp_timer_get_time();
-        observore_espnow_status(now_us, &cx);
-        if (cx.have_last) {
-            int64_t ago = (now_us - cx.last_closed_us) / 1000000;
+        observore_espnow_status(now_us, &s_cx_status);
+        const observore_espnow_status_t *cx = &s_cx_status;
+        if (cx->have_last) {
+            int64_t ago = (now_us - cx->last_closed_us) / 1000000;
             observore_jb_printf(&jb,
                 "],\"census_window\":{\"share\":%s,\"interrupted\":%s,\"secs\":%u"
                 ",\"ago_s\":%lld,\"sent\":%u,\"friends\":[",
-                cx.last_share ? "true" : "false",
-                cx.last_interrupted ? "true" : "false", (unsigned)cx.last_secs,
-                (long long)(ago < 0 ? 0 : ago), (unsigned)cx.last_sent);
-            jb_node_ids(&jb, cx.last_friend, cx.last_friends);
+                cx->last_share ? "true" : "false",
+                cx->last_interrupted ? "true" : "false", (unsigned)cx->last_secs,
+                (long long)(ago < 0 ? 0 : ago), (unsigned)cx->last_sent);
+            jb_node_ids(&jb, cx->last_friend, cx->last_friends);
             observore_jb_printf(&jb,
                 "],\"merged\":%u,\"rejected\":%u,\"text\":\"",
-                (unsigned)cx.last_merged,
-                (unsigned)cx.last_bad_tag + (unsigned)cx.last_day_skew +
-                    (unsigned)cx.last_malformed);
-            observore_jb_escape(&jb, cx.last_text);
+                (unsigned)cx->last_merged,
+                (unsigned)cx->last_bad_tag + (unsigned)cx->last_day_skew +
+                    (unsigned)cx->last_malformed);
+            observore_jb_escape(&jb, cx->last_text);
             observore_jb_printf(&jb, "\"}");
             window_written = true;
         }
@@ -1210,7 +1221,8 @@ static esp_err_t census_handler(httpd_req_t *req)
 
     /* Static, not on the stack: esp_http_server serves one request at a time,
      * so nothing else is in it, and the struct is about three hundred bytes of
-     * a stack that is already carrying the JSON builder.
+     * a stack that is already carrying the JSON builder. It is the one the
+     * history listing uses too (s_cx_status).
      *
      * Without the exchange the answer never changes, so it is a constant that
      * lives in flash: a build that cannot use the exchange does not pay three
@@ -1218,10 +1230,11 @@ static esp_err_t census_handler(httpd_req_t *req)
      * reports in that build. */
     const int64_t now_us = esp_timer_get_time();
 #if CONFIG_OBSERVORE_MESH_CENSUS
-    static observore_espnow_status_t cx;
-    observore_espnow_status(now_us, &cx);
+    observore_espnow_status(now_us, &s_cx_status);
+    const observore_espnow_status_t *cx = &s_cx_status;
 #else
-    static const observore_espnow_status_t cx = {.blocked = "", .next_s = -1};
+    static const observore_espnow_status_t cx_none = {.blocked = "", .next_s = -1};
+    const observore_espnow_status_t *cx = &cx_none;
 #endif
 
     char *body = s_body;
@@ -1242,7 +1255,7 @@ static esp_err_t census_handler(httpd_req_t *req)
     static const char *const FORGOT[] = {"", "owner", "secret", "no secret"};
     const char *mode_name =
 #if CONFIG_OBSERVORE_MESH_CENSUS
-        observore_cx_mode_name(cx.mode);
+        observore_cx_mode_name(cx->mode);
 #else
         "off";
 #endif
@@ -1250,33 +1263,33 @@ static esp_err_t census_handler(httpd_req_t *req)
         ",\"exchange\":{\"available\":%s,\"mode\":\"%s\",\"at\":\"%02u:%02u\""
         ",\"channel\":%u,\"secret\":%s,\"next_s\":%ld,\"blocked\":\"%s\""
         ",\"clock\":\"%s\",\"tz\":\"",
-        cx.available ? "true" : "false", mode_name,
-        (unsigned)(cx.at_min / 60), (unsigned)(cx.at_min % 60), (unsigned)cx.channel,
-        cx.secret ? "true" : "false", cx.next_s, cx.blocked,
+        cx->available ? "true" : "false", mode_name,
+        (unsigned)(cx->at_min / 60), (unsigned)(cx->at_min % 60), (unsigned)cx->channel,
+        cx->secret ? "true" : "false", cx->next_s, cx->blocked,
         observore_clock_source_name(observore_clock_source()));
     observore_jb_escape(&jb, observore_tz_get());
     observore_jb_printf(&jb,
         "\",\"peer_entries\":%u,\"peer_max\":%u,\"forgot\":\"%s\""
         ",\"low_mem\":%u,\"min_heap\":%u,\"last\":",
-        cx.peer_entries, cx.peer_max, FORGOT[cx.forgot < 4 ? cx.forgot : 0],
-        (unsigned)cx.low_mem, (unsigned)OBSERVORE_ESPNOW_MIN_HEAP);
-    if (!cx.have_last) {
+        cx->peer_entries, cx->peer_max, FORGOT[cx->forgot < 4 ? cx->forgot : 0],
+        (unsigned)cx->low_mem, (unsigned)OBSERVORE_ESPNOW_MIN_HEAP);
+    if (!cx->have_last) {
         observore_jb_printf(&jb, "null");
     } else {
-        int64_t ago = (now_us - cx.last_closed_us) / 1000000;
+        int64_t ago = (now_us - cx->last_closed_us) / 1000000;
         observore_jb_printf(&jb,
             "{\"share\":%s,\"interrupted\":%s,\"secs\":%u,\"ago_s\":%lld"
             ",\"left\":\"%s\",\"sent\":%u,\"friends\":[",
-            cx.last_share ? "true" : "false", cx.last_interrupted ? "true" : "false",
-            (unsigned)cx.last_secs, (long long)(ago < 0 ? 0 : ago),
-            observore_mode_name((observore_mode_t)cx.last_left), (unsigned)cx.last_sent);
-        jb_node_ids(&jb, cx.last_friend, cx.last_friends);
+            cx->last_share ? "true" : "false", cx->last_interrupted ? "true" : "false",
+            (unsigned)cx->last_secs, (long long)(ago < 0 ? 0 : ago),
+            observore_mode_name((observore_mode_t)cx->last_left), (unsigned)cx->last_sent);
+        jb_node_ids(&jb, cx->last_friend, cx->last_friends);
         observore_jb_printf(&jb,
             "],\"merged\":%u,\"bad_tag\":%u,\"day_skew\":%u,\"malformed\":%u"
             ",\"foreign\":%u,\"text\":\"",
-            (unsigned)cx.last_merged, (unsigned)cx.last_bad_tag, (unsigned)cx.last_day_skew,
-            (unsigned)cx.last_malformed, (unsigned)cx.last_foreign);
-        observore_jb_escape(&jb, cx.last_text);
+            (unsigned)cx->last_merged, (unsigned)cx->last_bad_tag, (unsigned)cx->last_day_skew,
+            (unsigned)cx->last_malformed, (unsigned)cx->last_foreign);
+        observore_jb_escape(&jb, cx->last_text);
         observore_jb_printf(&jb, "\"}");
     }
     observore_jb_printf(&jb, "},\"members\":[");

@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "observore_espnow.h"
+#include "observore_modelock.h"
 #include "observore_netcfg.h"
 #include "observore_wifi.h"
 #include "sdkconfig.h"
@@ -68,6 +69,21 @@ static const char MAGIC[6] = {'I', 'M', 'P', 'R', 'O', 'V'};
 #define CMD_GET_NETWORKS     0x04
 
 #define MAX_PAYLOAD 256
+
+#if CONFIG_OBSERVORE_MESH_CENSUS
+/* How long a Wi-Fi settings request waits for a census window to close before
+ * it gives up. A window closes within thirty seconds by construction; the five
+ * over are for the close itself. */
+#define WINDOW_CLOSE_WAIT_MS 35000
+
+/* How long it waits for the mode lock once no window is open. The longest
+ * anything keeps that lock is one uplink join plus the close of a window, so
+ * the bound is the connect timeout and thirty seconds. Held to 90 s so the
+ * conversion to ticks cannot overflow a 32-bit tick count. */
+#define MODE_LOCK_WAIT_MS ((CONFIG_OBSERVORE_WIFI_CONNECT_TIMEOUT_S + 30) * 1000)
+_Static_assert(MODE_LOCK_WAIT_MS <= 90000,
+               "the mode lock wait must stay inside a 32-bit tick count");
+#endif
 
 /* How long to let beacons arrive before telling a client there are no networks.
  * A sniff sweep dwells a few hundred milliseconds per channel and an access
@@ -316,6 +332,25 @@ static void handle_networks(void)
     send_result(CMD_GET_NETWORKS, NULL, 0);   /* terminator */
 }
 
+/* Put back the network that was stored before this request and answer that it
+ * could not connect. The credentials are stored before the join because the
+ * station reads them from there, so every way out of a join that did not
+ * happen or did not work comes through here: the failed join, a census window
+ * still open, and the mode lock that could not be had. With nothing stored
+ * before, the stored credentials are cleared and the answer is "ready". */
+static void refuse_join(bool had_previous, observore_netcfg_t *previous)
+{
+    if (had_previous) {
+        observore_netcfg_set(previous->ssid, previous->password);
+        ESP_LOGI(TAG, "restored the previous network \"%s\"", previous->ssid);
+    } else {
+        observore_netcfg_clear();
+    }
+    memset(previous, 0, sizeof(*previous));
+    send_error(ERR_CANNOT_CONNECT);
+    send_state(provisioned() ? STATE_PROVISIONED : STATE_READY);
+}
+
 static void handle_wifi_settings(const uint8_t *data, size_t len)
 {
     char ssid[OBSERVORE_SSID_LEN] = {0};
@@ -379,10 +414,28 @@ static void handle_wifi_settings(const uint8_t *data, size_t len)
     /* The radio must not be switched while ESP-NOW is up: stopping Wi-Fi under
      * it is how the driver asserts. A census window closes within thirty
      * seconds by construction, so the wait is bounded by the window's own cap,
-     * with a little over for the close to finish. */
-    for (int waited_ms = 0; observore_espnow_is_open() && waited_ms < 35000;
+     * with a little over for the close to finish. No lock is held here:
+     * closing a window needs the mode lock. */
+    for (int waited_ms = 0; observore_espnow_is_open() &&
+                            waited_ms < WINDOW_CLOSE_WAIT_MS;
          waited_ms += 250) {
         vTaskDelay(pdMS_TO_TICKS(250));
+    }
+
+    /* From here the main task's mode changes and windows take turns with this
+     * join. A window opens only under the same lock and the hold keeps new
+     * ones from starting, so a window seen now is one that never closed. */
+    if (!observore_mode_lock(MODE_LOCK_WAIT_MS)) {
+        ESP_LOGW(TAG, "the radio stayed busy for %u s: the radio was not touched",
+                 (unsigned)(MODE_LOCK_WAIT_MS / 1000));
+        refuse_join(had_previous, &previous);
+        return;
+    }
+    if (observore_espnow_is_open()) {
+        observore_mode_unlock();
+        ESP_LOGW(TAG, "a census window was still open: the radio was not touched");
+        refuse_join(had_previous, &previous);
+        return;
     }
 #endif
     if (observore_wifi_mode() == OBSERVORE_MODE_UPLINK) {
@@ -391,19 +444,24 @@ static void handle_wifi_settings(const uint8_t *data, size_t len)
 
     /* The uplink is what proves the credentials, so report the result of
      * actually joining rather than the fact that we stored something. */
-    if (observore_wifi_set_mode(OBSERVORE_MODE_UPLINK) != ESP_OK ||
-        !observore_wifi_uplink_connected()) {
+    bool joined = observore_wifi_set_mode(OBSERVORE_MODE_UPLINK) == ESP_OK &&
+                  observore_wifi_uplink_connected();
+#if CONFIG_OBSERVORE_MESH_CENSUS
+    /* A timed-out join can leave an association in flight even though the
+     * reported mode is still patrol. Reapply patrol to stop the driver and
+     * clear its station config before a window can take the channel. */
+    if (!joined && observore_wifi_set_mode(OBSERVORE_MODE_PATROL) != ESP_OK) {
+        ESP_LOGW(TAG, "could not restore patrol after the failed join");
+    }
+    /* Released before either answer, and before handle_rpc() lets the hold go:
+     * the other order lets the main task open a window over the join that
+     * just ended. */
+    observore_mode_unlock();
+#endif
+    if (!joined) {
         ESP_LOGW(TAG, "could not join \"%s\": %s", ssid,
                  observore_wifi_uplink_error());
-        if (had_previous) {
-            observore_netcfg_set(previous.ssid, previous.password);
-            ESP_LOGI(TAG, "restored the previous network \"%s\"", previous.ssid);
-        } else {
-            observore_netcfg_clear();
-        }
-        memset(&previous, 0, sizeof(previous));
-        send_error(ERR_CANNOT_CONNECT);
-        send_state(provisioned() ? STATE_PROVISIONED : STATE_READY);
+        refuse_join(had_previous, &previous);
         return;
     }
     memset(&previous, 0, sizeof(previous));
@@ -431,9 +489,11 @@ static void handle_rpc(const uint8_t *body, size_t len)
     switch (command) {
         case CMD_WIFI_SETTINGS:
 #if CONFIG_OBSERVORE_MESH_CENSUS
-            /* The join switches the radio by itself, outside the main loop's
-             * mode lock, so no census window may open between the wait for
-             * one to close and the end of the join. */
+            /* The hold keeps a census window from opening while this request
+             * waits for one to close and then joins; the mode lock, taken
+             * inside the settings handler, keeps the switch itself serial
+             * with the main task's. The lock is always released by the time
+             * the hold is, below. */
             observore_espnow_hold(true);
 #endif
             handle_wifi_settings(data, dlen);

@@ -520,17 +520,34 @@ afterwards that it was away and for how long. With no clock there is no window,
 the rule the census already follows for days.
 
 A window needs one free block of 8 KB of internal memory when it opens. With
-less, the node skips it, carries on scanning, and the console's exchange panel
-says the last window was skipped and how much memory was free. Some boards with
-a screen never have that much: the Waveshare ESP32-S3 1.85" runs with under
-2 KB free in one block even without the exchange, so it can be built with the
-exchange and still never take part. Pair it with a headless node for listening
-and exchanging, or leave the exchange out of its build.
+less, the node skips the window, stays in patrol and tries once more about ten
+seconds later, still inside the twenty seconds a window may start in. If that
+fails too it goes back to what it was doing and keeps scanning, and the
+console's exchange panel says the last window was skipped and how much memory
+was free. A window that never opened is not counted as run. After three days in
+a row on which the window was refused for low memory and never opened (a second
+try that could not run in time counts the same as one that failed), the node
+stops leaving its network at the window time. The panel then says it stopped and
+why, and a reboot, a window opened by hand, or saving the exchange settings
+makes it try again. The count is kept in memory only, so a node that reboots
+every day keeps trying. Some boards with a screen never have that much: the
+Waveshare ESP32-S3 1.85" runs with under 2 KB free in one block even without
+the exchange, so it can be built with the exchange and still never take part,
+and it stops trying after three days. Pair it with a headless node for
+listening and exchanging, or leave the exchange out of its build.
 
 For setup there is "exchange now". Pressing it on two nodes within about 20
 seconds of each other pairs them. A hand-opened window cannot follow another
 within five minutes, so a person or a script on the network cannot keep patrol
 switched off.
+
+Provisioning a node over USB (from the web flasher, through Improv) takes the
+radio first. A window that falls due while it runs does not open and is not used
+up: if provisioning ends inside the twenty seconds a window may start in, the
+window opens then, and otherwise that day's window is missed rather than run
+late, when the other nodes would no longer be listening. If a window is already
+open, provisioning waits for it to close, and should one still be open after 35
+seconds it answers with an error and keeps the network that was stored before.
 
 While the window runs the node says so where a person at the device can see it:
 the coloured band on a screen reads the countdown beside the level and the

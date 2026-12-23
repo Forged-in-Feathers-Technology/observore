@@ -148,21 +148,50 @@ bool observore_espnow_window(int64_t now_us, unsigned *remaining_s, bool *sharin
  * mode and time, the household secret and any hand-opened request. The decision
  * itself is observore_cx_decide(); this gathers what it reads.
  *
- * Answering true for a scheduled window marks today's window as run before it
- * returns, so a window that then fails to open is not retried every pass of the
- * grace. Every reason for waiting is logged once when it first appears, never
- * once a pass. */
+ * It decides and marks nothing. Asking twice in a row gives the same answer, and
+ * the main task does ask twice, once to find out whether to take the mode lock
+ * and once under it, to see whether the answer survived the wait. All it records
+ * is which kind of window it chose, for observore_espnow_open() to consume. A
+ * hand-opened request the decision refused is cleared here, because a request
+ * answered with a no is not held over to fire the moment the reason clears; one
+ * that is merely held off (see observore_espnow_hold) is kept. Every reason for
+ * waiting is logged once when it first appears, never once a pass. */
 bool observore_espnow_should_open(int64_t now_us);
+
+/* What observore_espnow_open() did, and so what the caller does next.
+ *
+ *   OPENED    a window is open. A scheduled one is now marked as run, and a
+ *             hand-opened request is used up.
+ *   HELD      another task has the radio. Nothing is marked: the day stays
+ *             unrun, a hand-opened request stays pending, and a retry the hold
+ *             dropped is not used up.
+ *   LOW_MEM   the largest free block was under OBSERVORE_CX_MIN_HEAP.
+ *   FAILED    anything else: the radio was not in patrol, no key, the band or
+ *             channel would not set, or ESP-NOW would not start.
+ *
+ * The caller returns the radio to the mode it left on anything but OPENED. */
+typedef enum observore_espnow_open_t {
+    OBSERVORE_ESPNOW_OPENED = 0,
+    OBSERVORE_ESPNOW_HELD,
+    OBSERVORE_ESPNOW_LOW_MEM,
+    OBSERVORE_ESPNOW_FAILED,
+} observore_espnow_open_t;
 
 /* Open a window at `now_us`. `left_mode` is the observore_mode_t this node was
  * in before main.c moved it to patrol, kept for the result. The radio must
- * already be in patrol: an unassociated station is the one mode in which ESP-NOW
- * receive coexists stably with the BLE scan.
+ * already be in patrol, which this checks itself and reads without ever setting:
+ * an unassociated station is the one mode in which ESP-NOW receive coexists
+ * stably with the BLE scan.
  *
- * Refused, logged and nothing initialised when the largest internal free block
- * is under OBSERVORE_CX_MIN_HEAP, no key can be derived, the band or the channel
- * cannot be set, or ESP-NOW will not start. Returns whether a window is open. */
-bool observore_espnow_open(int64_t now_us, uint8_t left_mode);
+ * This is where a scheduled day is spent, and only when a window opened. A
+ * window that was held off or refused leaves the day unrun (a refused one is
+ * remembered as tried, so the main loop does not ask again on every pass of the
+ * grace). A hand-opened request is answered whatever happened, except when it
+ * was held off. Refused, logged and nothing initialised when the radio is not in
+ * patrol, the largest internal free block is under OBSERVORE_CX_MIN_HEAP, no key
+ * can be derived, the band or the channel cannot be set, or ESP-NOW will not
+ * start. */
+observore_espnow_open_t observore_espnow_open(int64_t now_us, uint8_t left_mode);
 
 /* One pass of an open window: take a bounded few frames from the receive queue,
  * authenticate and merge them, and send this node's round when one is due.
@@ -185,9 +214,18 @@ bool observore_espnow_is_open(void);
  * for the length of a provisioning join. Taken under the exchange lock and
  * checked there by both the decision and the open, so once hold(true) has
  * returned either a window was already open (and is_open() says so) or none
- * will open until hold(false). A scheduled window held off is not marked as
- * run; it opens if the hold ends inside its grace. */
+ * will open until hold(false). A window held off is not used up: a scheduled one
+ * is not marked as run and opens if the hold ends inside its grace, and a
+ * hand-opened request stays pending and fires once the hold clears. A pending
+ * retry is dropped by a hold, and is not used up: if the hold clears inside the
+ * grace the day gets one more attempt. */
 void observore_espnow_hold(bool hold);
+
+/* Whether a scheduled window refused for low memory is waiting to try once more.
+ * main.c keeps the node in patrol while it is, instead of going back to the
+ * uplink and leaving it again. A hold drops a pending retry, so this goes false
+ * the moment Improv takes the radio. Safe from any task. */
+bool observore_espnow_retry_pending(void);
 
 /* Whether the next scheduled window opens within `lead_s` seconds, so the
  * caller can keep a long network visit from straddling it. False when there

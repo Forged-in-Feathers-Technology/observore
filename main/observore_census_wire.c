@@ -279,11 +279,17 @@ observore_cx_decision_t observore_cx_decide(const observore_cx_when_t *w)
         }
         return OBSERVORE_CX_OPEN_NOW;
     }
-    if (w->last_day == w->today) {
+    if (w->low_days >= OBSERVORE_CX_GIVE_UP_DAYS) {
+        return OBSERVORE_CX_SKIP_GIVEN_UP;
+    }
+    if (w->last_day == w->today || w->tried_today) {
         return OBSERVORE_CX_WAIT;
     }
     const int at = (int)w->at_min * 60;
     if (w->sod >= at && w->sod < at + OBSERVORE_CX_GRACE_S) {
+        if (w->retry_at_us != 0 && w->now_us < w->retry_at_us) {
+            return OBSERVORE_CX_WAIT_RETRY;
+        }
         return OBSERVORE_CX_OPEN_SCHEDULED;
     }
     return OBSERVORE_CX_WAIT;
@@ -310,12 +316,12 @@ long observore_cx_seconds_until(const observore_cx_when_t *w)
 {
     if ((w->mode != OBSERVORE_CX_LISTEN && w->mode != OBSERVORE_CX_EXCHANGE) ||
         !w->have_secret || !w->clock_valid || w->today < 0 ||
-        w->today > OBSERVORE_CENSUS_DAY_MAX) {
+        w->today > OBSERVORE_CENSUS_DAY_MAX || w->low_days >= OBSERVORE_CX_GIVE_UP_DAYS) {
         return -1;
     }
     const long day_s = 86400;
     const long at = (long)w->at_min * 60;
-    if (w->last_day != w->today) {
+    if (w->last_day != w->today && !w->tried_today) {
         if (w->sod < at) {
             return at - w->sod;
         }
@@ -324,6 +330,76 @@ long observore_cx_seconds_until(const observore_cx_when_t *w)
         }
     }
     return day_s - w->sod + at;
+}
+
+void observore_cx_tries_reset(observore_cx_tries_t *t)
+{
+    t->tried_day    = -1;
+    t->retry_at_us  = 0;
+    t->retry_day    = -1;
+    t->low_days     = 0;
+}
+
+void observore_cx_tries_fill(const observore_cx_tries_t *t, observore_cx_when_t *w)
+{
+    w->tried_today = t->tried_day >= 0 && t->tried_day == w->today;
+    w->retry_at_us = t->retry_at_us;
+    w->low_days    = t->low_days;
+}
+
+/* A day ends without a window having opened. It counts toward giving up when it
+ * had a low-memory refusal, and saturates rather than wrapping. */
+static void end_day(observore_cx_tries_t *t, int day, bool low)
+{
+    t->retry_at_us = 0;
+    t->tried_day   = day;
+    t->retry_day   = -1;   /* settled: a later day must not be mistaken for this one */
+    if (low && t->low_days < UINT8_MAX) {
+        t->low_days++;
+    }
+}
+
+bool observore_cx_tries_refused(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                                bool low_mem)
+{
+    const int at = (int)w->at_min * 60;
+    if (low_mem && t->retry_at_us == 0 && t->retry_day != w->today &&
+        w->sod + OBSERVORE_CX_RETRY_BACKOFF_S < at + OBSERVORE_CX_GRACE_S) {
+        t->retry_at_us = w->now_us + (int64_t)OBSERVORE_CX_RETRY_BACKOFF_S * US_PER_S;
+        t->retry_day   = w->today;
+        return true;
+    }
+    end_day(t, w->today, low_mem || t->retry_day == w->today);
+    return false;
+}
+
+void observore_cx_tries_opened(observore_cx_tries_t *t)
+{
+    t->retry_at_us = 0;
+    t->retry_day   = -1;
+    t->low_days    = 0;
+}
+
+void observore_cx_tries_held(observore_cx_tries_t *t)
+{
+    t->retry_at_us = 0;
+}
+
+void observore_cx_tries_settle(observore_cx_tries_t *t, const observore_cx_when_t *w,
+                               observore_cx_decision_t d)
+{
+    if (t->retry_day < 0 || t->tried_day == t->retry_day || w->last_day == t->retry_day) {
+        return;
+    }
+    const bool lapsed = d == OBSERVORE_CX_WAIT && w->today == t->retry_day;
+    const bool moved  = w->clock_valid && w->today != t->retry_day;
+    if (lapsed || moved) {
+        end_day(t, t->retry_day, true);
+        return;
+    }
+    if (d != OBSERVORE_CX_WAIT_RETRY && d != OBSERVORE_CX_OPEN_SCHEDULED) {
+        t->retry_at_us = 0;
+    }
 }
 
 size_t observore_cx_result_text(const observore_cx_result_t *r, char *buf, size_t len)
