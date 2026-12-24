@@ -669,6 +669,11 @@ ESP32-S3, C5 or C6 board; see [Home Assistant](docs/home-assistant-mqtt.md).
 The classic ESP32 displays cannot use it, because they have no encrypted
 storage for the broker password.
 
+![Home Assistant dashboard with sample data: a status table by room, an icon
+grid of what each room sees, and a list by category](docs/images/ha-dashboard.png)
+
+*The household dashboard, drawn here with made-up sample data.*
+
 Installing a standard download over a custom build removes Home Assistant
 reporting. That includes a later release offered by the console's update.
 Rebuild with the same defaults instead.

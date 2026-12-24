@@ -88,7 +88,7 @@ views:
           {% endfor %}
 
           👮 body cameras and plate readers · 📷 cameras · 🚁 drones ·
-          🏷️ trackers · 👣 following you · 🕶️ smart glasses ·
+          🏷️ trackers · 👣 lingering nearby or tailing · 🕶️ smart glasses ·
           🛠️ attack gear · ⚫ no reading
           {% else %}
           No Observore boards found.
