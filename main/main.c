@@ -1023,7 +1023,7 @@ void app_main(void)
          * the device has just agreed on. */
         mesh_warn(now);
 #if CONFIG_OBSERVORE_HA_MQTT
-        observore_mqtt_tick(now, st.score, observore_level_name(st.level), st.device_count);
+        observore_mqtt_tick(now, &st);
 #endif
 
         /* The screen, on boards that have one. Rate limited here rather than

@@ -23,6 +23,17 @@ and SDKCONFIG for subsequent builds. For the mesh, follow the
 [household setup](mesh.md). BLE warnings can reveal the sender's presence
 and configured position. MQTT works independently of the mesh.
 
+For the Waveshare 1.43 and 1.85 displays, substitute the matching board
+defaults, append `;boards/ha-s3-display.defaults` to the defaults list and
+choose the esp32s3 target. Give each board its own build directory.
+The overlay puts Bluetooth allocations in external RAM and reduces the
+static Wi-Fi buffer counts. The classic ESP32 displays remain mesh-only
+because the broker configuration requires encrypted storage.
+
+For the NM-CYD-C5, choose the esp32c5 target and append
+`;boards/ha-nm-cyd-c5.defaults`. Without it, the board runs too low on
+internal memory to reach the broker.
+
 ## Connect to Home Assistant
 
 1. Configure the [MQTT integration](https://www.home-assistant.io/integrations/mqtt/)
@@ -51,13 +62,37 @@ leaves existing retained discovery records on the broker.
 
 ## What gets published
 
-A persistent random device ID groups four sensors. Allow the device to publish
+A persistent random ID groups all sensors for one board. Allow the device to publish
 to `homeassistant/sensor/observore_<id>/+/config` and
-`observore/observore_<id>/state`. Only discovery is retained. Each live sample
-contains score, alert level, device count and trusted warning count. No scanned
-names, radio addresses, positions or household secrets are included.
+`observore/observore_<id>/state`. Only discovery is retained. The original score,
+alert level, device count and trusted warning entities keep their IDs.
+
+The development build publishes 29 sensors, plus battery percentage on
+boards with battery sensing. It reports device counts for all 14 classified
+categories, disabled monitors, uptime, firmware and update availability.
+Update status stays unknown until a check succeeds. A battery without a
+valid reading reports null.
+
+**Warning sources** shows distinct active sender IDs. **Active warnings**
+includes both signed and unsigned entries. A trusted warning requires a valid
+household signature. A silent peer may have nothing to report. Census
+entries and household identities describe the local census. Quieted and
+dampened counts show its effect on nearby devices. The contribution from
+peer warnings appears separately as score from peers.
+Samples omit scanned names, radio addresses, positions and household secrets.
 
 The board leaves Wi-Fi during patrol. It sends a fresh sample upon connecting
 to the broker and every 30 seconds while connected. Sensors expire after three
 configured patrol plus uplink cycles without an update. A broker outage can
 therefore leave the last reading visible for several minutes.
+
+## Set a room alert
+
+Copy the [threshold blueprint](../home-assistant/blueprints/automation/observore/threshold.yaml)
+to `config/blueprints/automation/observore/threshold.yaml` on the Home
+Assistant server. Reload automations, create an automation from **Observore
+sensor threshold**, and choose a numeric sensor and actions. An upper limit
+of 5 triggers at a score of 6 or higher. A limit of 0 on Drones triggers
+when the count rises from zero. The automation fires on a crossing and
+does not repeat for every high sample. This leaves the board's own scoring
+rules unchanged. A brief event between uplinks can be missed.

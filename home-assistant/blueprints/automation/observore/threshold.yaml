@@ -1,0 +1,34 @@
+blueprint:
+  name: Observore sensor threshold
+  description: >-
+    Run actions when a numeric Observore sensor rises above a limit.
+    Select Score for a room alert, or a category such as Drones with a limit
+    of zero to react to the first detection. This uses uplink samples.
+  domain: automation
+  input:
+    reading:
+      name: Observore numeric sensor
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: mqtt
+    limit:
+      name: Alert when above
+      default: 5
+      selector:
+        number:
+          min: 0
+          max: 65535
+          mode: box
+          step: 1
+    response:
+      name: Actions
+      selector:
+        action: {}
+triggers:
+  - trigger: numeric_state
+    entity_id: !input reading
+    above: !input limit
+actions: !input response
+mode: single
