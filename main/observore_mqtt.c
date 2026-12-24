@@ -84,46 +84,54 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
 typedef struct {
     const char *key;
     const char *name;
+    const char *icon;       // NULL leaves the choice to the device class
     const char *attributes;
 } sensor_t;
 
+// A state class is what makes Home Assistant graph a number as a line and keep
+// long-term statistics for it. Diagnostic entries are listed apart from the
+// threat readings on the device page.
+#define COUNT "\"state_class\":\"measurement\","
+#define DIAG  "\"entity_category\":\"diagnostic\","
+#define LEVEL "\"device_class\":\"enum\",\"options\":[\"clear\",\"caution\",\"alert\"],"
+
 static const sensor_t fields[] = {
-    {"score", "Score", ""},
-    {"level", "Alert level", ""},
-    {"devices", "Devices", ""},
-    {"trusted", "Trusted warnings", ""},
-    {"peers", "Warning sources", ""},
-    {"warnings", "Active warnings", ""},
-    {"peer_points", "Score from peers", ""},
-    {"known", "Census entries", ""},
-    {"household", "Household identities", ""},
-    {"quieted", "Quieted devices", ""},
-    {"dampened", "Dampened devices", ""},
-    {"disabled", "Disabled monitors", ""},
-    {"uptime", "Uptime", "\"device_class\":\"duration\",\"unit_of_measurement\":\"s\",\"entity_category\":\"diagnostic\","},
-    {"firmware", "Firmware", "\"entity_category\":\"diagnostic\","},
-    {"update", "Update available", "\"entity_category\":\"diagnostic\","},
+    {"score", "Score", "mdi:gauge", COUNT},
+    {"level", "Alert level", "mdi:shield-alert", LEVEL},
+    {"devices", "Devices", "mdi:radar", COUNT},
+    {"trusted", "Trusted warnings", "mdi:shield-check", COUNT DIAG},
+    {"peers", "Warning sources", "mdi:access-point-network", COUNT DIAG},
+    {"warnings", "Active warnings", "mdi:alert", COUNT DIAG},
+    {"peer_points", "Score from peers", "mdi:plus-circle-outline", COUNT DIAG},
+    {"known", "Census entries", "mdi:clipboard-list", COUNT DIAG},
+    {"household", "Household identities", "mdi:home-account", COUNT DIAG},
+    {"quieted", "Quieted devices", "mdi:volume-off", COUNT DIAG},
+    {"dampened", "Dampened devices", "mdi:volume-medium", COUNT DIAG},
+    {"disabled", "Disabled monitors", "mdi:eye-off", COUNT DIAG},
+    {"uptime", "Uptime", "mdi:timer-outline", "\"device_class\":\"duration\",\"unit_of_measurement\":\"s\"," DIAG},
+    {"firmware", "Firmware", "mdi:chip", DIAG},
+    {"update", "Update available", "mdi:update", DIAG},
 #if CONFIG_OBSERVORE_BATTERY
-    {"battery", "Battery", "\"device_class\":\"battery\",\"unit_of_measurement\":\"%\","},
+    {"battery", "Battery", NULL, "\"device_class\":\"battery\",\"unit_of_measurement\":\"%\"," COUNT},
 #endif
 };
 
 // Stable topic suffixes are independent of display labels and enum order.
 static const sensor_t classes[OBSERVORE_CLASS_MAX] = {
-    [OBSERVORE_CLASS_CAMERA] = {"camera", "Cameras", ""},
-    [OBSERVORE_CLASS_FLEET_TELEMATICS] = {"fleet", "Fleet telematics", ""},
-    [OBSERVORE_CLASS_TRACKER] = {"tracker", "Trackers", ""},
-    [OBSERVORE_CLASS_SMARTGLASSES] = {"glasses", "Smart glasses", ""},
-    [OBSERVORE_CLASS_DRONE] = {"drone", "Drones", ""},
-    [OBSERVORE_CLASS_ALPR] = {"alpr", "Plate readers", ""},
-    [OBSERVORE_CLASS_BODYCAM] = {"bodycam", "Body cameras", ""},
-    [OBSERVORE_CLASS_FOLLOWER] = {"follower", "Followers", ""},
-    [OBSERVORE_CLASS_PEER_DETECTOR] = {"detector", "Peer detectors", ""},
-    [OBSERVORE_CLASS_DEAUTH] = {"deauth", "Deauthentication floods", ""},
-    [OBSERVORE_CLASS_HUNTER] = {"hunter", "Hunter devices", ""},
-    [OBSERVORE_CLASS_FIXTURE] = {"fixture", "Fixtures", ""},
-    [OBSERVORE_CLASS_ACCESSORY] = {"accessory", "Accessories", ""},
-    [OBSERVORE_CLASS_TAILING] = {"tailing", "Tailing devices", ""},
+    [OBSERVORE_CLASS_CAMERA] = {"camera", "Cameras", "mdi:cctv", COUNT},
+    [OBSERVORE_CLASS_FLEET_TELEMATICS] = {"fleet", "Fleet telematics", "mdi:truck", COUNT},
+    [OBSERVORE_CLASS_TRACKER] = {"tracker", "Trackers", "mdi:tag", COUNT},
+    [OBSERVORE_CLASS_SMARTGLASSES] = {"glasses", "Smart glasses", "mdi:glasses", COUNT},
+    [OBSERVORE_CLASS_DRONE] = {"drone", "Drones", "mdi:quadcopter", COUNT},
+    [OBSERVORE_CLASS_ALPR] = {"alpr", "Plate readers", "mdi:car-search", COUNT},
+    [OBSERVORE_CLASS_BODYCAM] = {"bodycam", "Body cameras", "mdi:video-account", COUNT},
+    [OBSERVORE_CLASS_FOLLOWER] = {"follower", "Followers", "mdi:walk", COUNT},
+    [OBSERVORE_CLASS_PEER_DETECTOR] = {"detector", "Peer detectors", "mdi:access-point", COUNT},
+    [OBSERVORE_CLASS_DEAUTH] = {"deauth", "Deauthentication floods", "mdi:wifi-off", COUNT},
+    [OBSERVORE_CLASS_HUNTER] = {"hunter", "Hunter devices", "mdi:crosshairs", COUNT},
+    [OBSERVORE_CLASS_FIXTURE] = {"fixture", "Fixtures", "mdi:office-building", COUNT},
+    [OBSERVORE_CLASS_ACCESSORY] = {"accessory", "Accessories", "mdi:headphones", COUNT},
+    [OBSERVORE_CLASS_TAILING] = {"tailing", "Tailing devices", "mdi:account-eye", COUNT},
 };
 
 #define SENSOR_COUNT (OBSERVORE_ARRLEN(fields) + OBSERVORE_CLASS_MAX - 1)
@@ -132,18 +140,20 @@ static bool discover(const char *node, size_t i)
 {
     const sensor_t *field = i < OBSERVORE_ARRLEN(fields) ? &fields[i] :
                             &classes[i - OBSERVORE_ARRLEN(fields) + 1];
-    static char body[640];
+    static char body[768];
     char topic[128];
     int n = snprintf(topic, sizeof(topic), "%s/sensor/%s/%s/config", settings.prefix, node, field->key);
     if (n < 0 || n >= sizeof(topic)) return false;
     int len = snprintf(body, sizeof(body),
-        "{%s\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"state_topic\":\"observore/%s/state\","
+        "{%s%s%s%s\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"state_topic\":\"observore/%s/state\","
         "\"value_template\":\"{{ value_json.%s }}\",\"expire_after\":%d,"
         "\"device\":{\"identifiers\":[\"%s\"],\"name\":\"Observore %08lx\","
-        "\"manufacturer\":\"Observore\",\"model\":\"%s\"}}",
-        field->attributes, field->name, node, field->key, node, field->key,
+        "\"manufacturer\":\"Observore\",\"model\":\"%s\",\"sw_version\":\"%s\"}}",
+        field->attributes, field->icon ? "\"icon\":\"" : "",
+        field->icon ? field->icon : "", field->icon ? "\"," : "", field->name, node, field->key, node, field->key,
         3 * (CONFIG_OBSERVORE_PATROL_WINDOW_S + CONFIG_OBSERVORE_UPLINK_WINDOW_S),
-        node, (unsigned long)settings.id, CONFIG_OBSERVORE_BOARD);
+        node, (unsigned long)settings.id, CONFIG_OBSERVORE_BOARD,
+        observore_update_running_version());
     return len > 0 && len < sizeof(body) &&
            esp_mqtt_client_enqueue(client, topic, body, len, 1, 1, true) >= 0;
 }

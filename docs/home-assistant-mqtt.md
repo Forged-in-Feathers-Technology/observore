@@ -86,6 +86,22 @@ to the broker and every 30 seconds while connected. Sensors expire after three
 configured patrol plus uplink cycles without an update. A broker outage can
 therefore leave the last reading visible for several minutes.
 
+## Add the household dashboard
+
+1. In Home Assistant, set an **area** on each Observore device. Rows are
+   labelled by area, so this is how a board gets its location.
+2. Go to **Settings > Dashboards > Add dashboard**, choose an empty dashboard,
+   open it, then **Edit > Raw configuration editor**.
+3. Paste in [`observore.yaml`](../home-assistant/dashboards/observore.yaml)
+   and save.
+
+It needs no add-ons and no entity IDs. New boards appear on their own. The
+first card lists every board with alerting boards first, and marks one that
+has stopped reporting as **Not reporting**, never as clear. **At a glance** is a
+grid of icons showing what each location sees, with ⚫ where there is no
+reading. **Seen now** lists every category by name, including those the grid
+leaves out.
+
 ## Set a room alert
 
 Copy the [threshold blueprint](../home-assistant/blueprints/automation/observore/threshold.yaml)
