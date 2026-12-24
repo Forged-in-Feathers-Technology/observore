@@ -657,6 +657,22 @@ firmware does, not legal advice.
 
 ## Getting started
 
+### Updating from v0.17.0 to v0.18.0
+
+Use the console's over-the-air update or choose **Update** in the browser
+installer to keep your settings.
+
+v0.18.0 adds Home Assistant support: sensors for the alert level, score and
+each kind of device seen, a household dashboard and an alert blueprint.
+**The standard downloads do not include it.** You need a custom build for an
+ESP32-S3, C5 or C6 board; see [Home Assistant](docs/home-assistant-mqtt.md).
+The classic ESP32 displays cannot use it, because they have no encrypted
+storage for the broker password.
+
+Installing a standard download over a custom build removes Home Assistant
+reporting. That includes a later release offered by the console's update.
+Rebuild with the same defaults instead.
+
 ### Updating from v0.16.2 to v0.17.0
 
 Use the console's over-the-air update or choose **Update** in the browser
