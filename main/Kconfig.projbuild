@@ -164,6 +164,14 @@ config OBSERVORE_PATROL_WINDOW_S
         entirely.  So it alternates: patrol for this long, then join the
         network briefly to push what it found.
 
+config OBSERVORE_HA_MQTT
+    bool "Home Assistant MQTT discovery on uplink"
+    depends on OBSERVORE_CONSOLE_AUTH && NVS_ENCRYPTION
+    default n
+    help
+        Publish aggregate sensor readings to an owner-configured broker.
+        No broker connection is made until provisioned.
+
 config OBSERVORE_MESH_TX
     bool "Warn other Observore nodes over BLE (spends the device's passivity)"
     default n

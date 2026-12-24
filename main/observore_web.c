@@ -20,6 +20,7 @@
 #include "observore_clock.h"
 #include "observore_crashlog.h"
 #include "observore_meshkey.h"
+#include "observore_mqtt.h"
 #include "observore_history.h"
 #include "observore_notify.h"
 #include "observore_util.h"
@@ -1690,6 +1691,24 @@ static esp_err_t unauthorized(httpd_req_t *req)
     return send_json(req, "{\"ok\":false,\"error\":\"authentication required\"}");
 }
 
+#if CONFIG_OBSERVORE_HA_MQTT
+static esp_err_t mqtt_handler(httpd_req_t *req)
+{
+    char body[768];
+    if (!req->content_len || req->content_len >= sizeof(body)) return fail(req, "invalid length");
+    size_t used = 0;
+    while (used < req->content_len) {
+        int n = httpd_req_recv(req, body + used, req->content_len - used);
+        if (n <= 0) return ESP_FAIL;
+        used += n;
+    }
+    body[used] = 0;
+    bool saved = strlen(body) == used && observore_mqtt_save(body);
+    memset(body, 0, sizeof(body));
+    return saved ? ok(req) : fail(req, "invalid MQTT settings or storage error");
+}
+#endif
+
 static esp_err_t login_handler(httpd_req_t *req)
 {
     char password[OBSERVORE_PASSWORD_LEN] = {0};
@@ -2079,6 +2098,9 @@ esp_err_t observore_web_start(void)
         {"/api/time",      HTTP_POST, time_handler,       false},
         {"/api/tz",        HTTP_GET,  tz_get_handler,     false},
         {"/api/tz",        HTTP_POST, tz_set_handler,     false},
+#if CONFIG_OBSERVORE_HA_MQTT
+        {"/api/mqtt", HTTP_POST, mqtt_handler, false},
+#endif
         {"/api/mesh",      HTTP_POST, mesh_handler,       false},
         {"/api/crash",     HTTP_POST, crash_handler,      false},
         {"/api/monitors",  HTTP_GET,  monitors_get_handler, false},

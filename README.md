@@ -1609,6 +1609,10 @@ gets the same saving.
 
 #### Home Assistant
 
+For automatic device discovery and four sensors, see the
+[custom NanoESP32-C6 MQTT build](docs/home-assistant-mqtt.md).
+The webhooks below also work in standard builds.
+
 Home Assistant accepts webhooks with no authentication beyond the id itself,
 which makes it the simplest thing to point Observore at and also means the id
 is a secret: make it long and random. Create an automation with a webhook

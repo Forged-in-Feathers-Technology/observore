@@ -44,6 +44,7 @@
     X(CENSUS,      "census",      OBSERVORE_NVS_BLOB) \
     X(MONITORS,    "monitors",    OBSERVORE_NVS_BLOB) \
     X(MESHKEY,     "meshkey",     OBSERVORE_NVS_STR)  \
+    X(HA_MQTT,     "ha_mqtt",     OBSERVORE_NVS_BLOB) \
     X(TLSCERT,     "tlscert",     OBSERVORE_NVS_STR)  \
     X(TLSKEY,      "tlskey",      OBSERVORE_NVS_STR)  \
     X(WATCHCFG,    "watchcfg",    OBSERVORE_NVS_BLOB) \

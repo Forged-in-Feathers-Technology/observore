@@ -1,0 +1,8 @@
+# MuseLab nanoESP32-C6 v1.0, native USB, 16 MB flash.
+# Keep the common partition offsets so application updates preserve NVS.
+CONFIG_OBSERVORE_BOARD="nanoesp32-c6"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_OBSERVORE_LED_ADDRESSABLE=y
+CONFIG_OBSERVORE_LED_GPIO=8
+CONFIG_OBSERVORE_BUTTON_GPIO=9
+CONFIG_OBSERVORE_HOSTNAME="observore-nano"
