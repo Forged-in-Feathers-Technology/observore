@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "main.c"
+        "observore_mqtt.c"
         "observore_detect.c"
         "observore_track.c"
         "observore_mute.c"
@@ -56,6 +57,8 @@ idf_component_register(
         "observore_wps.c"
     INCLUDE_DIRS "."
     REQUIRES
+        mqtt
+        json
         bt
         esp_adc
         espcoredump

@@ -186,6 +186,7 @@ observe it back, because nothing leaves the radio:
 | BLE warning bursts | **off unless built in** — see below |
 | — and the node's own position, if it has one | **off unless you set one** |
 | ESP-NOW census window | **off unless built in and switched on** — see below |
+| Home Assistant MQTT reports | **off unless built in and configured**, and never sent while patrolling — see [Home Assistant](docs/home-assistant-mqtt.md) |
 
 Those are the exceptions, and each is off in every default build. The warning
 bursts are one; see [Warning the neighbours](docs/mesh.md#warning-the-neighbours)
@@ -221,7 +222,8 @@ coverage: access points beacon around ten times a second, hidden ones included.
 It does transmit in the other two modes, and there is no way around that:
 
 - **Console:** the SoftAP beacons and serves the page.
-- **Uplink:** it is associated to your network and pushes notifications.
+- **Uplink:** it is associated to your network and pushes notifications. A
+  build with Home Assistant MQTT also sends its readings to your broker.
 
 Both are entered deliberately, and patrol is where it spends most of its
 time.
@@ -1608,6 +1610,10 @@ expense of sending a notification. A Gotify or ntfy on the LAN over `http://`
 gets the same saving.
 
 #### Home Assistant
+
+For automatic device discovery and per-category sensors, see the
+[custom NanoESP32-C6 MQTT build](docs/home-assistant-mqtt.md).
+The webhooks below also work in standard builds.
 
 Home Assistant accepts webhooks with no authentication beyond the id itself,
 which makes it the simplest thing to point Observore at and also means the id

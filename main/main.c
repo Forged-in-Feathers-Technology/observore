@@ -38,6 +38,7 @@
 #include "observore_modelock.h"
 #include "observore_espnow.h"
 #include "observore_peer.h"
+#include "observore_mqtt.h"
 #include "observore_nodepos.h"
 #include "observore_netcfg.h"
 #include "observore_nvs.h"
@@ -1021,6 +1022,9 @@ void app_main(void)
         /* After publish(), so a warning describes the same state the rest of
          * the device has just agreed on. */
         mesh_warn(now);
+#if CONFIG_OBSERVORE_HA_MQTT
+        observore_mqtt_tick(now, &st);
+#endif
 
         /* The screen, on boards that have one. Rate limited here rather than
          * inside, so the snapshot it needs is only taken when it will be used. */
