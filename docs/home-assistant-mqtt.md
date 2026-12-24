@@ -97,8 +97,10 @@ therefore leave the last reading visible for several minutes.
 
 It needs no add-ons and no entity IDs. New boards appear on their own. The
 first card lists every board with alerting boards first, and marks one that
-has stopped reporting as **Not reporting**, never as clear. The second lists
-the categories each location currently sees.
+has stopped reporting as **Not reporting**, never as clear. **At a glance** is a
+grid of icons showing what each location sees, with ⚫ where there is no
+reading. **Seen now** lists every category by name, including those the grid
+leaves out.
 
 ## Set a room alert
 

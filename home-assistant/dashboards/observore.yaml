@@ -52,6 +52,48 @@ views:
           No Observore boards found. Check that the MQTT integration is set up.
           {% endif %}
       - type: markdown
+        title: At a glance
+        content: >
+          {% set groups = [
+             ('👮', ['Body cameras', 'Plate readers']), ('📷', ['Cameras']),
+             ('🚁', ['Drones']), ('🏷️', ['Trackers']),
+             ('👣', ['Followers', 'Tailing devices']), ('🕶️', ['Smart glasses']),
+             ('🛠️', ['Hunter devices', 'Deauthentication floods'])] %}
+          {% set ns = namespace(rows=[]) %}
+          {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique %}
+          {% for d in ids if device_attr(d, 'manufacturer') == 'Observore' %}
+          {% set where = area_name(d) or device_attr(d, 'name_by_user') or device_attr(d, 'name') %}
+          {% set v = namespace(cells=[where]) %}
+          {% for icon, kinds in groups %}
+          {% set g = namespace(total=0, read=0) %}
+          {% for kind in kinds %}{% for e in device_entities(d) %}
+          {% if (state_attr(e, 'friendly_name') or '').endswith(' ' ~ kind) and has_value(e) %}
+          {% set g.total = g.total + states(e) | int(0) %}
+          {% set g.read = g.read + 1 %}
+          {% endif %}{% endfor %}{% endfor %}
+          {% if g.total > 0 %}{% set v.cells = v.cells + [icon ~ ' ' ~ g.total] %}
+          {% elif g.read == kinds | count %}{% set v.cells = v.cells + ['·'] %}
+          {% else %}{% set v.cells = v.cells + ['⚫'] %}{% endif %}
+          {% endfor %}
+          {% set ns.rows = ns.rows + ['| ' ~ v.cells | join(' | ') ~ ' |'] %}
+          {% endfor %}
+          {% if ns.rows %}
+
+          | Location | 👮 | 📷 | 🚁 | 🏷️ | 👣 | 🕶️ | 🛠️ |
+
+          |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+
+          {% for row in ns.rows | sort %}{{ row }}
+
+          {% endfor %}
+
+          👮 body cameras and plate readers · 📷 cameras · 🚁 drones ·
+          🏷️ trackers · 👣 following you · 🕶️ smart glasses ·
+          🛠️ attack gear · ⚫ no reading
+          {% else %}
+          No Observore boards found.
+          {% endif %}
+      - type: markdown
         title: Seen now
         content: >
           {% set kinds = ['Body cameras', 'Plate readers', 'Cameras', 'Drones',
