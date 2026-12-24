@@ -655,6 +655,28 @@ firmware does, not legal advice.
 
 ## Getting started
 
+### Updating from v0.16.2 to v0.17.0
+
+Use the console's over-the-air update or choose **Update** in the browser
+installer to keep your settings. You can keep your existing household secret.
+
+In v0.17.0, warnings from nearby nodes can raise the score by a limited
+amount. A trusted node carries more weight. When a warning includes the
+sender's position and your board knows its own, you can see the distance
+and direction to the sender.
+
+To mark your own nodes as trusted, open **Mesh warnings** in the console
+on a trusted network. Generate a secret, copy it before saving, then save
+the same secret on each board. **Changing or clearing the secret erases
+what that board learned from peers.** It keeps its own observations.
+
+The standard downloads receive warnings. Sending BLE warnings requires a
+custom build. Sharing the household census over ESP-NOW requires a custom
+build for ESP32-S3, C5 or C6 and a separate switch in the console.
+See [Nodes that warn each other](docs/mesh.md) for setup and privacy details.
+
+### First install
+
 You need one of the eleven supported boards and a USB cable. The whole first run
 takes about ten minutes, most of it waiting.
 
