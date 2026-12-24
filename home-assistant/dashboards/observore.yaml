@@ -1,0 +1,81 @@
+# Observore household overview. Built-in cards only, and no entity IDs to edit:
+# boards are found by manufacturer, so a new one appears on its own. Each row
+# takes its name from the board's Home Assistant area, or the device name when
+# it has none. Readings are matched by the sensor names the firmware publishes,
+# so renaming a sensor (rather than the device) drops it from these tables.
+title: Observore
+views:
+  - title: Overview
+    path: overview
+    icon: mdi:radar
+    cards:
+      - type: markdown
+        title: Household
+        content: >
+          {% set ns = namespace(rows=[]) %}
+          {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique %}
+          {% for d in ids if device_attr(d, 'manufacturer') == 'Observore' %}
+          {% set v = namespace(score='', level='', devices='', peers='', battery='') %}
+          {% for e in device_entities(d) %}
+          {% set n = state_attr(e, 'friendly_name') or '' %}
+          {% if n.endswith(' Score') %}{% set v.score = states(e) %}
+          {% elif n.endswith(' Alert level') %}{% set v.level = states(e) %}
+          {% elif n.endswith(' Devices') %}{% set v.devices = states(e) %}
+          {% elif n.endswith(' Warning sources') %}{% set v.peers = states(e) %}
+          {% elif n.endswith(' Battery') %}{% set v.battery = states(e) %}
+          {% endif %}{% endfor %}
+          {% set name = device_attr(d, 'name_by_user') or device_attr(d, 'name') %}
+          {% set where = area_name(d) %}
+          {% set label = where ~ ' (' ~ name ~ ')' if where else name %}
+          {% if v.level == 'alert' %}{% set rank = 0 %}{% set status = '🔴 Alert' %}
+          {% elif v.level == 'caution' %}{% set rank = 2 %}{% set status = '🟡 Caution' %}
+          {% elif v.level == 'clear' %}{% set rank = 3 %}{% set status = '🟢 Clear' %}
+          {% else %}{% set rank = 1 %}{% set status = '⚫ Not reporting' %}{% endif %}
+          {% set live = rank != 1 %}
+          {% set cells = [label, status,
+             v.score if live else '–',
+             v.devices if live else '–',
+             v.peers if live else '–',
+             (v.battery ~ '%') if live and v.battery not in ['', 'unknown', 'unavailable'] else '–'] %}
+          {% set ns.rows = ns.rows + [(rank, label, '| ' ~ cells | join(' | ') ~ ' |')] %}
+          {% endfor %}
+          {% if ns.rows %}
+
+          | Location | Status | Score | Devices | Warning senders | Battery |
+
+          |---|---|--:|--:|--:|--:|
+
+          {% for row in ns.rows | sort %}{{ row[2] }}
+
+          {% endfor %}
+          {% else %}
+          No Observore boards found. Check that the MQTT integration is set up.
+          {% endif %}
+      - type: markdown
+        title: Seen now
+        content: >
+          {% set kinds = ['Body cameras', 'Plate readers', 'Cameras', 'Drones',
+             'Followers', 'Tailing devices', 'Trackers', 'Smart glasses',
+             'Hunter devices', 'Deauthentication floods', 'Peer detectors',
+             'Fleet telematics', 'Fixtures', 'Accessories'] %}
+          {% set ns = namespace(lines=[], silent=0, boards=0) %}
+          {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique %}
+          {% for d in ids if device_attr(d, 'manufacturer') == 'Observore' %}
+          {% set ns.boards = ns.boards + 1 %}
+          {% set where = area_name(d) or device_attr(d, 'name_by_user') or device_attr(d, 'name') %}
+          {% set v = namespace(found=[], live=false) %}
+          {% for kind in kinds %}{% for e in device_entities(d) %}
+          {% if (state_attr(e, 'friendly_name') or '').endswith(' ' ~ kind) and has_value(e) %}
+          {% set v.live = true %}
+          {% if states(e) | int(0) > 0 %}{% set v.found = v.found + [kind ~ ': ' ~ states(e)] %}{% endif %}
+          {% endif %}{% endfor %}{% endfor %}
+          {% if v.found %}{% set ns.lines = ns.lines + ['**' ~ where ~ '** — ' ~ v.found | join(', ')] %}{% endif %}
+          {% if not v.live %}{% set ns.silent = ns.silent + 1 %}{% endif %}
+          {% endfor %}
+          {% for line in ns.lines | sort %}{{ line }}
+
+          {% endfor %}
+          {% if not ns.boards %}No Observore boards found.
+          {% elif not ns.lines %}Nothing in any category on the boards that are reporting.{% endif %}
+
+          {% if ns.silent %}⚫ {{ ns.silent }} board(s) not reporting, so this list is incomplete.{% endif %}
