@@ -88,6 +88,11 @@ therefore leave the last reading visible for several minutes.
 
 ## Add the household dashboard
 
+![The household dashboard with sample data](images/ha-dashboard.png)
+
+*Made-up sample data, drawn from the dashboard file rather than captured in
+Home Assistant.*
+
 1. In Home Assistant, set an **area** on each Observore device. Rows are
    labelled by area, so this is how a board gets its location.
 2. Go to **Settings > Dashboards > Add dashboard**, choose an empty dashboard,
