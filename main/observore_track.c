@@ -849,6 +849,65 @@ static size_t collect(observore_event_t *out, size_t max, int want,
     return n;
 }
 
+void observore_track_reasons(char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    const char *top[3] = {0};
+    char copy[3][OBSERVORE_LABEL_LEN];
+    uint8_t weight[3] = {0};
+    size_t n = 0;
+
+    OBSERVORE_LOCK();
+    for (size_t i = 0; i < OBSERVORE_MAX_DEVICES; i++) {
+        if (!s_devices[i].in_use || !s_devices[i].classified) {
+            continue;
+        }
+        const observore_event_t *e = &s_devices[i].ev;
+        /* A follower's class weight overstates it: presence alone adds far
+         * less, and ordering by the weight would bury the gear behind it. */
+        uint8_t points = e->cls == OBSERVORE_CLASS_FOLLOWER
+                             ? OBSERVORE_FOLLOWER_PRESENT_POINTS
+                             : observore_class_points(e->cls);
+        if (points == 0 || !observore_monitors_enabled(e->cls) ||
+            census_says(e, NULL) == OBSERVORE_CENSUS_QUIET) {
+            continue;
+        }
+        const char *label = e->cls == OBSERVORE_CLASS_FOLLOWER ? "lingering device"
+                          : e->cls == OBSERVORE_CLASS_TAILING  ? "device tailing you"
+                          : e->label;
+        bool seen = false;
+        for (size_t k = 0; k < n; k++) {
+            seen = seen || strcmp(top[k], label) == 0;
+        }
+        if (seen || (n == 3 && points <= weight[2])) {
+            continue;
+        }
+        size_t j = n < 3 ? n++ : 2;
+        while (j > 0 && points > weight[j - 1]) {
+            memcpy(copy[j], copy[j - 1], sizeof(copy[j]));
+            top[j] = copy[j];
+            weight[j] = weight[j - 1];
+            j--;
+        }
+        snprintf(copy[j], sizeof(copy[j]), "%s", label);
+        top[j] = copy[j];
+        weight[j] = points;
+    }
+    OBSERVORE_UNLOCK();
+
+    size_t used = 0;
+    for (size_t k = 0; k < n; k++) {
+        const char *sep = used ? ", " : "";
+        if (used + strlen(sep) + strlen(top[k]) >= cap) {
+            break;
+        }
+        used += (size_t)snprintf(out + used, cap - used, "%s%s", sep, top[k]);
+    }
+}
+
 size_t observore_track_nearby(observore_event_t *out, size_t max)
 {
     /* Busiest first: the things seen most are the ones worth naming and

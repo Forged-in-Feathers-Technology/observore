@@ -15,10 +15,11 @@ views:
           {% set ns = namespace(rows=[]) %}
           {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique %}
           {% for d in ids if device_attr(d, 'manufacturer') == 'Observore' %}
-          {% set v = namespace(score='', level='', devices='', peers='', battery='') %}
+          {% set v = namespace(score='', level='', devices='', peers='', battery='', reason='') %}
           {% for e in device_entities(d) %}
           {% set n = state_attr(e, 'friendly_name') or '' %}
           {% if n.endswith(' Score') %}{% set v.score = states(e) %}
+          {% elif n.endswith(' Reason') %}{% set v.reason = states(e) %}
           {% elif n.endswith(' Alert level') %}{% set v.level = states(e) %}
           {% elif n.endswith(' Devices') %}{% set v.devices = states(e) %}
           {% elif n.endswith(' Warning sources') %}{% set v.peers = states(e) %}
@@ -36,14 +37,15 @@ views:
              v.score if live else '–',
              v.devices if live else '–',
              v.peers if live else '–',
-             (v.battery ~ '%') if live and v.battery not in ['', 'unknown', 'unavailable'] else '–'] %}
+             (v.battery ~ '%') if live and v.battery not in ['', 'unknown', 'unavailable'] else '–',
+             v.reason if live and v.reason not in ['', 'unknown', 'unavailable'] else '–'] %}
           {% set ns.rows = ns.rows + [(rank, label, '| ' ~ cells | join(' | ') ~ ' |')] %}
           {% endfor %}
           {% if ns.rows %}
 
-          | Location | Status | Score | Devices | Warning senders | Battery |
+          | Location | Status | Score | Devices | Warning senders | Battery | Why |
 
-          |---|---|--:|--:|--:|--:|
+          |---|---|--:|--:|--:|--:|---|
 
           {% for row in ns.rows | sort %}{{ row[2] }}
 

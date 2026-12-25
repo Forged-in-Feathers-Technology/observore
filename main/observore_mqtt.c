@@ -98,6 +98,7 @@ typedef struct {
 static const sensor_t fields[] = {
     {"score", "Score", "mdi:gauge", COUNT},
     {"level", "Alert level", "mdi:shield-alert", LEVEL},
+    {"reason", "Reason", "mdi:help-circle-outline", ""},
     {"devices", "Devices", "mdi:radar", COUNT},
     {"trusted", "Trusted warnings", "mdi:shield-check", COUNT DIAG},
     {"peers", "Warning sources", "mdi:access-point-network", COUNT DIAG},
@@ -168,12 +169,16 @@ static bool sample(const char *node, int64_t now, const observore_status_t *st)
     char topic[64];
     static char body[960];
     snprintf(topic, sizeof(topic), "observore/%s/state", node);
+    char why[96];
+    observore_track_reasons(why, sizeof(why));
+    // Warnings from other nodes add to the score without being devices here.
+    const char *reason = why[0] ? why : st->peer_points ? "warnings from nearby nodes" : "nothing scoring";
     int n = snprintf(body, sizeof(body),
-        "{\"score\":%u,\"level\":\"%s\",\"devices\":%u,\"trusted\":%d,"
+        "{\"reason\":\"%s\",\"score\":%u,\"level\":\"%s\",\"devices\":%u,\"trusted\":%d,"
         "\"peers\":%d,\"warnings\":%d,\"peer_points\":%u,\"known\":%d,\"household\":%d,"
         "\"quieted\":%d,\"dampened\":%d,\"disabled\":%d,\"uptime\":%lld,"
         "\"firmware\":\"%s\",\"update\":\"%s\"",
-        st->score, observore_level_name(st->level), st->device_count, observore_peer_trusted(now),
+        reason, st->score, observore_level_name(st->level), st->device_count, observore_peer_trusted(now),
         peers, warnings, st->peer_points, known, household, st->census_quieted,
         st->census_dampened, st->monitors_off, (long long)(now / 1000000),
         observore_update_running_version(), update);

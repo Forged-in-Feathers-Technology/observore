@@ -511,6 +511,62 @@ static void test_own_node_merge(void)
           "an unverified id must never merge");
 }
 
+static void test_reasons(void)
+{
+    banner("why the board is scoring");
+
+    observore_track_init();
+    char why[96] = "stale";
+    observore_track_reasons(why, sizeof(why));
+    CHECK(why[0] == '\0', "empty table gave \"%s\"", why);
+
+    uint8_t boring[] = {0x02, 0x01, 0x06};
+    const uint8_t mac[6] = {0x4A, 1, 2, 3, 4, 5};
+    observore_observation_t obs = {
+        .mac = mac, .src = OBSERVORE_SRC_BLE, .rssi = -60,
+        .adv = boring, .adv_len = sizeof(boring),
+    };
+    for (int i = 0; i < 3; i++) {
+        observore_track_observe(&obs, SECS(i * 10));
+    }
+    observore_track_observe(&obs, SECS(301));
+    observore_track_reasons(why, sizeof(why));
+    CHECK(strcmp(why, "lingering device") == 0,
+          "a follower must be named generically, got \"%s\"", why);
+
+    const uint8_t cam[6] = {0x4A, 9, 9, 9, 9, 9};
+    observore_observation_t flood = {
+        .mac = cam, .src = OBSERVORE_SRC_WIFI_SNIFF, .rssi = -60,
+        .deauth_flood = true,
+    };
+    observore_track_observe(&flood, SECS(302));
+    observore_track_reasons(why, sizeof(why));
+    CHECK(strcmp(why, "deauth flood, lingering device") == 0,
+          "heaviest first, got \"%s\"", why);
+
+    /* A follower that is merely present adds one point, so attack gear worth
+     * three must be named ahead of it. */
+    observore_track_init();
+    for (int i = 0; i < 3; i++) {
+        observore_track_observe(&obs, SECS(i * 10));
+    }
+    observore_track_observe(&obs, SECS(301));
+    const uint8_t gear[6] = {0x4A, 7, 7, 7, 7, 7};
+    uint8_t named[] = {0x08, 0x09, 'F', 'l', 'i', 'p', 'p', 'e', 'r'};
+    observore_observation_t flipper = {
+        .mac = gear, .src = OBSERVORE_SRC_BLE, .rssi = -60,
+        .adv = named, .adv_len = sizeof(named),
+    };
+    observore_track_observe(&flipper, SECS(302));
+    observore_track_reasons(why, sizeof(why));
+    CHECK(strcmp(why, "Flipper Zero, lingering device") == 0,
+          "gear outranks a lingering device, got \"%s\"", why);
+
+    char tiny[8];
+    observore_track_reasons(tiny, sizeof(tiny));
+    CHECK(tiny[0] == '\0', "a label that does not fit is left out, got \"%s\"", tiny);
+}
+
 static void test_follower(void)
 {
     banner("follower heuristic");
@@ -10767,6 +10823,7 @@ int main(void)
     test_gps();
     test_keyboard();
     test_own_node_merge();
+    test_reasons();
     test_ultrasound();
     test_csv_field();
 
