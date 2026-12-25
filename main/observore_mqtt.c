@@ -169,10 +169,13 @@ static bool sample(const char *node, int64_t now, const observore_status_t *st)
     char topic[64];
     static char body[960];
     snprintf(topic, sizeof(topic), "observore/%s/state", node);
-    char why[96];
+    char why[96], reason[128];
     observore_track_reasons(why, sizeof(why));
-    // Warnings from other nodes add to the score without being devices here.
-    const char *reason = why[0] ? why : st->peer_points ? "warnings from nearby nodes" : "nothing scoring";
+    // Warnings from other nodes add to the score without being devices here,
+    // and can be what tips it over a level, so they are named beside the rest.
+    snprintf(reason, sizeof(reason), "%s%s%s", why,
+             why[0] && st->peer_points ? ", " : "",
+             st->peer_points ? "warnings from nearby nodes" : why[0] ? "" : "nothing scoring");
     int n = snprintf(body, sizeof(body),
         "{\"reason\":\"%s\",\"score\":%u,\"level\":\"%s\",\"devices\":%u,\"trusted\":%d,"
         "\"peers\":%d,\"warnings\":%d,\"peer_points\":%u,\"known\":%d,\"household\":%d,"
