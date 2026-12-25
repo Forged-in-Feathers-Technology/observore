@@ -37,6 +37,9 @@ typedef struct {
     int8_t        home_rssi;
     int8_t        away_rssi;
     uint16_t      away_hits;
+    /* The household node behind this entry; see observore_observation_t. */
+    bool          own_node;
+    uint16_t      node_id;
 } observore_slot_t;
 
 static observore_slot_t s_devices[OBSERVORE_MAX_DEVICES];
@@ -185,6 +188,17 @@ static observore_slot_t *find_slot(const uint8_t mac[OBSERVORE_MAC_LEN])
     return NULL;
 }
 
+static observore_slot_t *find_node_slot(uint16_t node_id)
+{
+    for (size_t i = 0; i < OBSERVORE_MAX_DEVICES; i++) {
+        if (s_devices[i].in_use && s_devices[i].own_node &&
+            s_devices[i].node_id == node_id) {
+            return &s_devices[i];
+        }
+    }
+    return NULL;
+}
+
 /* The slot a freshly rotated address most likely belongs to, or NULL.
  *
  * Only for random BLE addresses with something stable to match on. Among the
@@ -302,6 +316,13 @@ bool observore_track_observe(const observore_observation_t *obs, int64_t now_us)
     s_total_sightings++;
 
     observore_slot_t *slot = find_slot(obs->mac);
+    if (!slot && obs->own_node && is_classified &&
+        classified.cls == OBSERVORE_CLASS_PEER_DETECTOR) {
+        slot = find_node_slot(obs->node_id);
+        if (slot) {
+            memcpy(slot->ev.mac, obs->mac, OBSERVORE_MAC_LEN);
+        }
+    }
     if (!slot) {
         slot = find_rotated_slot(obs, fingerprint, name, now_us);
         if (slot) {
@@ -327,6 +348,11 @@ bool observore_track_observe(const observore_observation_t *obs, int64_t now_us)
         slot->ev.fingerprint = fingerprint;
         slot->ev.vendor = slot->ev.addr_random ? NULL
                                                : observore_vendor_lookup(obs->mac);
+    }
+
+    if (obs->own_node) {
+        slot->own_node = true;
+        slot->node_id = obs->node_id;
     }
 
     slot->ev.hits++;

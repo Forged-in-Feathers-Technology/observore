@@ -463,6 +463,54 @@ static void test_ssid(void)
     CHECK(!observore_ssid_is_suspicious("", label, sizeof(label)), "empty SSID");
 }
 
+/* A node warns from a fresh random address every burst. Without the node id it
+ * takes a slot per burst, which inflates the counts and crowds a small table.
+ * Only a verified tag may merge: the id alone is free for a stranger to copy. */
+static void test_own_node_merge(void)
+{
+    banner("household node keeps one slot");
+
+    observore_track_init();
+    /* A warning advert: manufacturer data, company 0xFFFF. Built by the real
+     * encoder so the classifier sees what the radio would. */
+    observore_peer_warning_t w = {0};
+    w.cls = OBSERVORE_CLASS_HUNTER;
+    w.node = 7;
+    uint8_t adv[31];
+    size_t n = observore_peer_advert(&w, adv, sizeof(adv));
+    CHECK(n > 0, "warning not built");
+
+    uint8_t mac[6] = {0x42, 0, 0, 0, 0, 1};
+    observore_observation_t obs = {
+        .mac = mac, .src = OBSERVORE_SRC_BLE, .rssi = -60,
+        .addr_random = true, .adv = adv, .adv_len = n,
+        .own_node = true, .node_id = 7,
+    };
+    observore_status_t st;
+    for (int i = 1; i <= 5; i++) {
+        mac[5] = (uint8_t)i;
+        observore_track_observe(&obs, SECS(i * 120));
+    }
+    observore_track_status(&st, SECS(600));
+    CHECK(st.class_counts[OBSERVORE_CLASS_PEER_DETECTOR] == 1,
+          "one node counted %u times",
+          (unsigned)st.class_counts[OBSERVORE_CLASS_PEER_DETECTOR]);
+
+    obs.node_id = 8;
+    mac[5] = 6;
+    observore_track_observe(&obs, SECS(601));
+    observore_track_status(&st, SECS(601));
+    CHECK(st.class_counts[OBSERVORE_CLASS_PEER_DETECTOR] == 2,
+          "a second node must be counted");
+
+    obs.own_node = false;
+    mac[5] = 7;
+    observore_track_observe(&obs, SECS(602));
+    observore_track_status(&st, SECS(602));
+    CHECK(st.class_counts[OBSERVORE_CLASS_PEER_DETECTOR] == 3,
+          "an unverified id must never merge");
+}
+
 static void test_follower(void)
 {
     banner("follower heuristic");
@@ -10718,6 +10766,7 @@ int main(void)
     test_timezone();
     test_gps();
     test_keyboard();
+    test_own_node_merge();
     test_ultrasound();
     test_csv_field();
 

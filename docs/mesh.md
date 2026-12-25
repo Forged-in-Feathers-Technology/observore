@@ -15,7 +15,9 @@ says otherwise, and each line links to the section that holds the detail.
 - **Warn.** `CONFIG_OBSERVORE_MESH_TX` is off by default and compiled out
   without it. A node warns only about what it would report to its owner, from a
   fresh random address, every 90 to 150 seconds. See [Warning the
-  neighbours](#warning-the-neighbours).
+  neighbours](#warning-the-neighbours). A receiver sharing the household secret
+  counts each of your nodes once; without it, every new address is another peer
+  detector until it ages out.
 - **Say where.** A warning may carry a coarse position, about 2.8 m, from
   `/api/nodepos` or a GPS fix. Received, it reads as an approximate distance and
   compass bearing, or as `position known`. See [Warnings that say
