@@ -90,6 +90,23 @@ to the broker and every 30 seconds while connected. Sensors expire after three
 configured patrol plus uplink cycles without an update. A broker outage can
 therefore leave the last reading visible for several minutes.
 
+## Faster alerts
+
+A node normally reports at its next uplink visit, up to two minutes of patrol
+away. To have it join early when the alert level rises or something serious is
+newly seen, append `;boards/early-uplink.defaults` to the defaults list. It
+also speeds up push notifications, with or without Home Assistant.
+
+Serious means a camera, tracker, smart glasses, drone, plate reader, body
+camera, attack tool, deauthentication flood or tailing device. An early visit
+waits for at least 30 seconds of patrol and happens at most once every 10
+minutes, so a busy room falls back to the ordinary schedule. Someone nearby
+could use up that allowance deliberately, but no more than that. A failed join
+still backs off as usual.
+
+The trade: a little less Wi-Fi listening, and someone watching the radio can
+see the node join shortly after their device appears.
+
 ## Add the household dashboard
 
 ![The household dashboard with sample data](images/ha-dashboard.png)

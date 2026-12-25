@@ -1,0 +1,3 @@
+# Optional: join the network early when there is something new to report.
+# Layer after the board profile. Read the passivity table in README.md first.
+CONFIG_OBSERVORE_EARLY_UPLINK=y

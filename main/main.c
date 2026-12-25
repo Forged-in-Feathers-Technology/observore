@@ -21,6 +21,7 @@
 #include "observore_census.h"
 #include "observore_clock.h"
 #include "observore_crashlog.h"
+#include "observore_early.h"
 #include "observore_history.h"
 #include "observore_improv.h"
 #include "observore_led.h"
@@ -85,6 +86,9 @@ static void enter_mode(observore_mode_t next);
 
 static int64_t s_mode_since_us;
 static int64_t s_next_uplink_try_us;
+#if CONFIG_OBSERVORE_EARLY_UPLINK
+static observore_early_t s_early;
+#endif
 /* Set by the button task, acted on by the main loop, which has the heap for
  * the snapshot a baseline needs. */
 static volatile bool s_baseline_requested;
@@ -213,6 +217,14 @@ static void enter_mode(observore_mode_t next)
 {
     s_mode_since_us = esp_timer_get_time();
 
+#if CONFIG_OBSERVORE_EARLY_UPLINK
+    /* This visit carries whatever was waiting. Something that arrives while
+     * it is under way stays pending, since the readings may already be sent. */
+    if (next == OBSERVORE_MODE_UPLINK) {
+        s_early.pending = false;
+    }
+#endif
+
     if (next == OBSERVORE_MODE_PATROL) {
         note_heap_low_water(s_mode_since_us);
         observore_web_stop();
@@ -313,6 +325,11 @@ static observore_status_t publish(void)
         observore_history_note(e);
         observore_sdlog_note(e);
         observore_notify_event(e);
+#if CONFIG_OBSERVORE_EARLY_UPLINK
+        if (observore_early_class(e->cls)) {
+            s_early.pending = true;
+        }
+#endif
         char macbuf[OBSERVORE_MAC_STR_LEN];
         ESP_LOGW(TAG, "%-16s %s %4d dBm  via %-10s %-13s  %s%s%s",
                  observore_class_name(e->cls),
@@ -391,6 +408,11 @@ static observore_status_t publish(void)
                      st.device_count);
         }
         observore_notify_level(s_last_level, st.level, st.score);
+#if CONFIG_OBSERVORE_EARLY_UPLINK
+        if (st.level > s_last_level) {
+            s_early.pending = true;
+        }
+#endif
         /* Sound only on the way up, and only if somebody turned it on. */
         observore_audio_level(s_last_level, st.level);
         s_last_level = st.level;
@@ -1164,11 +1186,22 @@ void app_main(void)
                         enter_mode(OBSERVORE_MODE_PATROL);
                     }
                 }
-            } else if (now >= s_next_uplink_try_us &&
-                       in_mode >= (int64_t)CONFIG_OBSERVORE_PATROL_WINDOW_S * 1000000 &&
-                       !census_window_soon(now)) {
-                ESP_LOGI(TAG, "patrol window done -- visiting the uplink");
-                enter_mode(OBSERVORE_MODE_UPLINK);
+            } else if (now >= s_next_uplink_try_us && !census_window_soon(now)) {
+                bool due = in_mode >=
+                    (int64_t)CONFIG_OBSERVORE_PATROL_WINDOW_S * 1000000;
+#if CONFIG_OBSERVORE_EARLY_UPLINK
+                if (!due && observore_early_due(&s_early, now, in_mode,
+                        (int64_t)CONFIG_OBSERVORE_EARLY_UPLINK_MIN_PATROL_S * 1000000,
+                        (int64_t)CONFIG_OBSERVORE_EARLY_UPLINK_GAP_S * 1000000)) {
+                    ESP_LOGI(TAG, "something to report -- visiting the uplink early");
+                    s_early.last_us = now;
+                    enter_mode(OBSERVORE_MODE_UPLINK);
+                } else
+#endif
+                if (due) {
+                    ESP_LOGI(TAG, "patrol window done -- visiting the uplink");
+                    enter_mode(OBSERVORE_MODE_UPLINK);
+                }
             }
         }
 

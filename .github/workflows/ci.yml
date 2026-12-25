@@ -33,11 +33,11 @@ jobs:
           esp_idf_version: v5.5.5
           target: esp32c6
           command: >-
-            idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nanoesp32-c6.defaults;boards/mesh-tx.defaults;boards/mesh-census.defaults;boards/ha-mqtt.defaults" build
+            idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nanoesp32-c6.defaults;boards/mesh-tx.defaults;boards/mesh-census.defaults;boards/ha-mqtt.defaults;boards/early-uplink.defaults" build
       - name: Check the resolved profile
         run: |
           grep -Fx 'CONFIG_OBSERVORE_BOARD="nanoesp32-c6"' sdkconfig
-          for option in HA_MQTT MESH_CENSUS MESH_TX; do
+          for option in HA_MQTT MESH_CENSUS MESH_TX EARLY_UPLINK; do
             grep -Fx "CONFIG_OBSERVORE_${option}=y" sdkconfig
           done
           grep -q observore_mqtt_tick build/observore.map
