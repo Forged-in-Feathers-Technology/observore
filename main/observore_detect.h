@@ -51,6 +51,12 @@ typedef struct {
     /* A pwnagotchi's own beacon: it volunteers a JSON blob in a vendor
      * element, and this says the marker was found in it. */
     bool            pwnagotchi;
+    /* Set only when the advert is a warning whose household tag verified, with
+     * the node id it carried. The sender changes address every burst, so this
+     * is what says two addresses are one of the owner's boards. Never set from
+     * an unverified id: anyone can copy one, and merging lowers a count. */
+    bool            own_node;
+    uint16_t        node_id;
 } observore_observation_t;
 
 /* Classify one sighting.  Returns true and fills *out when the observation

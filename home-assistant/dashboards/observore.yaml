@@ -13,12 +13,13 @@ views:
         title: Household
         content: >
           {% set ns = namespace(rows=[]) %}
-          {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique %}
+          {% set ids = integration_entities('mqtt') | map('device_id') | reject('none') | unique | list %}
           {% for d in ids if device_attr(d, 'manufacturer') == 'Observore' %}
-          {% set v = namespace(score='', level='', devices='', peers='', battery='') %}
+          {% set v = namespace(score='', level='', devices='', peers='', battery='', reason='') %}
           {% for e in device_entities(d) %}
           {% set n = state_attr(e, 'friendly_name') or '' %}
           {% if n.endswith(' Score') %}{% set v.score = states(e) %}
+          {% elif n.endswith(' Reason') %}{% set v.reason = states(e) %}
           {% elif n.endswith(' Alert level') %}{% set v.level = states(e) %}
           {% elif n.endswith(' Devices') %}{% set v.devices = states(e) %}
           {% elif n.endswith(' Warning sources') %}{% set v.peers = states(e) %}
@@ -26,13 +27,15 @@ views:
           {% endif %}{% endfor %}
           {% set name = device_attr(d, 'name_by_user') or device_attr(d, 'name') %}
           {% set where = area_name(d) %}
-          {% set label = where ~ ' (' ~ name ~ ')' if where else name %}
+          {% set sharing = ids | map('area_name') | select('eq', where) | list | count if where else 0 %}
+          {% set label = name if not where else where if sharing < 2 else where ~ ' (' ~ name ~ ')' %}
           {% if v.level == 'alert' %}{% set rank = 0 %}{% set status = '🔴 Alert' %}
           {% elif v.level == 'caution' %}{% set rank = 2 %}{% set status = '🟡 Caution' %}
           {% elif v.level == 'clear' %}{% set rank = 3 %}{% set status = '🟢 Clear' %}
           {% else %}{% set rank = 1 %}{% set status = '⚫ Not reporting' %}{% endif %}
           {% set live = rank != 1 %}
           {% set cells = [label, status,
+             v.reason if live and v.reason not in ['', 'unknown', 'unavailable'] else '–',
              v.score if live else '–',
              v.devices if live else '–',
              v.peers if live else '–',
@@ -41,9 +44,9 @@ views:
           {% endfor %}
           {% if ns.rows %}
 
-          | Location | Status | Score | Devices | Warning senders | Battery |
+          | Location | Status | Why | Score | Devices | Senders | Battery |
 
-          |---|---|--:|--:|--:|--:|
+          |---|---|---|--:|--:|--:|--:|
 
           {% for row in ns.rows | sort %}{{ row[2] }}
 

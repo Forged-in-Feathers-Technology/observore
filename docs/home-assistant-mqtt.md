@@ -79,6 +79,10 @@ household signature. A silent peer may have nothing to report. Census
 entries and household identities describe the local census. Quieted and
 dampened counts show its effect on nearby devices. The contribution from
 peer warnings appears separately as score from peers.
+**Reason** names what is raising the score, heaviest first, such as
+`Flipper Zero, lingering device`. The words come from the firmware's own
+tables, and switched-off monitors and household devices are left out. When
+warnings from other nodes add to the score, it says so too.
 Samples omit scanned names, radio addresses, positions and household secrets.
 
 The board leaves Wi-Fi during patrol. It sends a fresh sample upon connecting

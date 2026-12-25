@@ -98,6 +98,8 @@ static int on_gap_event(struct ble_gap_event *event, void *arg)
             size_t span = observore_peer_tag_span(mfg + 2, mfg_len - 2, &tag);
             if (span > 0 && observore_meshkey_verify(mfg + 2, span, tag)) {
                 warn.trusted = true;
+                obs.own_node = true;
+                obs.node_id = warn.node;
             }
         }
         if (observore_peer_note(&warn, now)) {

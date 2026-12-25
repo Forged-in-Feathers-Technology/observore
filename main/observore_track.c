@@ -37,6 +37,9 @@ typedef struct {
     int8_t        home_rssi;
     int8_t        away_rssi;
     uint16_t      away_hits;
+    /* The household node behind this entry; see observore_observation_t. */
+    bool          own_node;
+    uint16_t      node_id;
 } observore_slot_t;
 
 static observore_slot_t s_devices[OBSERVORE_MAX_DEVICES];
@@ -185,6 +188,17 @@ static observore_slot_t *find_slot(const uint8_t mac[OBSERVORE_MAC_LEN])
     return NULL;
 }
 
+static observore_slot_t *find_node_slot(uint16_t node_id)
+{
+    for (size_t i = 0; i < OBSERVORE_MAX_DEVICES; i++) {
+        if (s_devices[i].in_use && s_devices[i].own_node &&
+            s_devices[i].node_id == node_id) {
+            return &s_devices[i];
+        }
+    }
+    return NULL;
+}
+
 /* The slot a freshly rotated address most likely belongs to, or NULL.
  *
  * Only for random BLE addresses with something stable to match on. Among the
@@ -302,6 +316,13 @@ bool observore_track_observe(const observore_observation_t *obs, int64_t now_us)
     s_total_sightings++;
 
     observore_slot_t *slot = find_slot(obs->mac);
+    if (!slot && obs->own_node && is_classified &&
+        classified.cls == OBSERVORE_CLASS_PEER_DETECTOR) {
+        slot = find_node_slot(obs->node_id);
+        if (slot) {
+            memcpy(slot->ev.mac, obs->mac, OBSERVORE_MAC_LEN);
+        }
+    }
     if (!slot) {
         slot = find_rotated_slot(obs, fingerprint, name, now_us);
         if (slot) {
@@ -327,6 +348,11 @@ bool observore_track_observe(const observore_observation_t *obs, int64_t now_us)
         slot->ev.fingerprint = fingerprint;
         slot->ev.vendor = slot->ev.addr_random ? NULL
                                                : observore_vendor_lookup(obs->mac);
+    }
+
+    if (obs->own_node) {
+        slot->own_node = true;
+        slot->node_id = obs->node_id;
     }
 
     slot->ev.hits++;
@@ -821,6 +847,65 @@ static size_t collect(observore_event_t *out, size_t max, int want,
     }
     OBSERVORE_UNLOCK();
     return n;
+}
+
+void observore_track_reasons(char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    const char *top[3] = {0};
+    char copy[3][OBSERVORE_LABEL_LEN];
+    uint8_t weight[3] = {0};
+    size_t n = 0;
+
+    OBSERVORE_LOCK();
+    for (size_t i = 0; i < OBSERVORE_MAX_DEVICES; i++) {
+        if (!s_devices[i].in_use || !s_devices[i].classified) {
+            continue;
+        }
+        const observore_event_t *e = &s_devices[i].ev;
+        /* A follower's class weight overstates it: presence alone adds far
+         * less, and ordering by the weight would bury the gear behind it. */
+        uint8_t points = e->cls == OBSERVORE_CLASS_FOLLOWER
+                             ? OBSERVORE_FOLLOWER_PRESENT_POINTS
+                             : observore_class_points(e->cls);
+        if (points == 0 || !observore_monitors_enabled(e->cls) ||
+            census_says(e, NULL) == OBSERVORE_CENSUS_QUIET) {
+            continue;
+        }
+        const char *label = e->cls == OBSERVORE_CLASS_FOLLOWER ? "lingering device"
+                          : e->cls == OBSERVORE_CLASS_TAILING  ? "device tailing you"
+                          : e->label;
+        bool seen = false;
+        for (size_t k = 0; k < n; k++) {
+            seen = seen || strcmp(top[k], label) == 0;
+        }
+        if (seen || (n == 3 && points <= weight[2])) {
+            continue;
+        }
+        size_t j = n < 3 ? n++ : 2;
+        while (j > 0 && points > weight[j - 1]) {
+            memcpy(copy[j], copy[j - 1], sizeof(copy[j]));
+            top[j] = copy[j];
+            weight[j] = weight[j - 1];
+            j--;
+        }
+        snprintf(copy[j], sizeof(copy[j]), "%s", label);
+        top[j] = copy[j];
+        weight[j] = points;
+    }
+    OBSERVORE_UNLOCK();
+
+    size_t used = 0;
+    for (size_t k = 0; k < n; k++) {
+        const char *sep = used ? ", " : "";
+        if (used + strlen(sep) + strlen(top[k]) >= cap) {
+            break;
+        }
+        used += (size_t)snprintf(out + used, cap - used, "%s%s", sep, top[k]);
+    }
 }
 
 size_t observore_track_nearby(observore_event_t *out, size_t max)

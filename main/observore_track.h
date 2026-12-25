@@ -216,6 +216,14 @@ typedef struct {
 
 void observore_track_init(void);
 
+/* Why the board is scoring, in words: up to three distinct labels of the
+ * devices that count, heaviest first, comma separated. Uses the score's own
+ * rules, so a switched-off monitor or a household device is never named.
+ * Labels come from fixed tables, never from anything scanned; followers are
+ * named generically because theirs carry a vendor. A label that would not fit
+ * is left out whole. Empty when nothing on this board is scoring. */
+void observore_track_reasons(char *out, size_t cap);
+
 /* How many journeys the device has made, from the motion sensor.
  *
  * Pushed in rather than pulled, so the tracker depends on a number instead
