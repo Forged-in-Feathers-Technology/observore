@@ -1,0 +1,46 @@
+blueprint:
+  name: Observore new sighting while nobody is home
+  description: >-
+    Run actions when a chosen count or score rises while the Home zone has been
+    empty. Something already there when you left does not trigger it.
+  domain: automation
+  input:
+    readings:
+      name: Observore numeric sensors
+      description: For example Cameras and Trackers from each board.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: sensor
+              integration: mqtt
+    empty_for:
+      name: Home empty for
+      description: Lets the things you carry out of the house drop off first.
+      default:
+        minutes: 10
+      selector:
+        duration: {}
+    response:
+      name: Actions
+      description: "The sensor that rose is available as trigger.to_state."
+      selector:
+        action: {}
+triggers:
+  - trigger: state
+    entity_id: !input readings
+conditions:
+  - condition: state
+    entity_id: zone.home
+    state: "0"
+    for: !input empty_for
+  # A board coming back from silence is not a rise: its old value is unknown.
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and is_number(trigger.from_state.state)
+         and is_number(trigger.to_state.state)
+         and trigger.to_state.state | float > trigger.from_state.state | float }}
+actions: !input response
+mode: queued
+max: 20

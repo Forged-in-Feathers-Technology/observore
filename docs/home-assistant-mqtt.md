@@ -121,3 +121,23 @@ of 5 triggers at a score of 6 or higher. A limit of 0 on Drones triggers
 when the count rises from zero. The automation fires on a crossing and
 does not repeat for every high sample. This leaves the board's own scoring
 rules unchanged. A brief event between uplinks can be missed.
+
+## More automations
+
+Install these the same way as the threshold blueprint, into the same folder.
+
+**[Silent sensor](../home-assistant/blueprints/automation/observore/silent-sensor.yaml)**
+tells you when a board stops reporting. Pick one sensor from each board. Home
+Assistant marks it unavailable after three patrol-and-uplink cycles, and the
+blueprint then waits 10 more minutes by default. A broker or network outage
+silences every board at once, so expect one alert for each. A board that is
+already silent when Home Assistant starts or automations reload may not be
+reported until it has been seen again.
+
+**[Nobody home](../home-assistant/blueprints/automation/observore/nobody-home.yaml)**
+runs actions when a chosen count rises while the house is empty, for example a
+push notification for Cameras or Trackers. It needs at least one person with a
+presence tracker in Home Assistant, because it reads `zone.home`. It compares
+counts, so one device leaving as another arrives goes unnoticed, and so does
+anything that was already there when you left. It adds an alert and changes
+nothing on the boards.
