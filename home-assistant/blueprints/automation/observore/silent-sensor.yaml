@@ -1,0 +1,38 @@
+blueprint:
+  name: Observore silent sensor
+  description: >-
+    Run actions when an Observore board stops reporting. A silent board is not
+    a clear room. Choose one sensor per board, such as Score.
+  domain: automation
+  input:
+    readings:
+      name: One sensor from each board
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: sensor
+              integration: mqtt
+    quiet_for:
+      name: Silent for
+      description: >-
+        Counted after the sensor turns unavailable, which already takes several
+        missed reports.
+      default:
+        minutes: 10
+      selector:
+        duration: {}
+    response:
+      name: Actions
+      description: "The board's sensor is available as trigger.to_state."
+      selector:
+        action: {}
+triggers:
+  - trigger: state
+    entity_id: !input readings
+    to:
+      - unavailable
+      - unknown
+    for: !input quiet_for
+actions: !input response
+mode: parallel
