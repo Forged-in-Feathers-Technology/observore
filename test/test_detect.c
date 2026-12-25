@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "observore_detect.h"
+#include "observore_early.h"
 #include "observore_font.h"
 #include "observore_version.h"
 #include "observore_heapwatch.h"
@@ -10726,6 +10727,26 @@ static void test_the_band_says_the_census_is_on_the_air(void)
     CHECK(n == 7 && strlen(small) == 7, "a short buffer is clamped: '%s'", small);
 }
 
+static void test_early_uplink(void)
+{
+    banner("early uplink");
+    CHECK(observore_early_class(OBSERVORE_CLASS_DRONE), "drone leaves early");
+    CHECK(observore_early_class(OBSERVORE_CLASS_TAILING), "tailing leaves early");
+    CHECK(!observore_early_class(OBSERVORE_CLASS_FOLLOWER), "follower waits");
+    CHECK(!observore_early_class(OBSERVORE_CLASS_FIXTURE), "fixture waits");
+    CHECK(!observore_early_class(OBSERVORE_CLASS_UNKNOWN), "unknown waits");
+
+    const int64_t s = 1000000, min = 30 * s, gap = 600 * s;
+    observore_early_t e = {0};
+    CHECK(!observore_early_due(&e, 100 * s, 100 * s, min, gap), "nothing pending");
+    e.pending = true;
+    CHECK(!observore_early_due(&e, 29 * s, 29 * s, min, gap), "patrol too short");
+    CHECK(observore_early_due(&e, 30 * s, 30 * s, min, gap), "first is free");
+    e.last_us = 100 * s;
+    CHECK(!observore_early_due(&e, 699 * s, 60 * s, min, gap), "inside the gap");
+    CHECK(observore_early_due(&e, 700 * s, 60 * s, min, gap), "gap over");
+}
+
 int main(void)
 {
     test_oui_lookup();
@@ -10826,6 +10847,7 @@ int main(void)
     test_reasons();
     test_ultrasound();
     test_csv_field();
+    test_early_uplink();
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

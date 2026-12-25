@@ -164,6 +164,31 @@ config OBSERVORE_PATROL_WINDOW_S
         entirely.  So it alternates: patrol for this long, then join the
         network briefly to push what it found.
 
+config OBSERVORE_EARLY_UPLINK
+    bool "Visit the uplink early when there is something new to report"
+    default n
+    help
+        When the alert level rises, or a camera, tracker, smart glasses, drone,
+        plate reader, body camera, attack tool, deauthentication flood or
+        tailing device is newly seen, join the network without waiting out
+        the patrol window.
+
+        This costs some Wi-Fi detection time, and it lets somebody nearby who
+        is watching the radio see the device join just after theirs appears.
+        Both are bounded by the two settings below.
+
+config OBSERVORE_EARLY_UPLINK_MIN_PATROL_S
+    int "Shortest patrol before an early visit (seconds)"
+    depends on OBSERVORE_EARLY_UPLINK
+    default 30
+    range 20 3600
+
+config OBSERVORE_EARLY_UPLINK_GAP_S
+    int "Shortest time between early visits (seconds)"
+    depends on OBSERVORE_EARLY_UPLINK
+    default 600
+    range 120 86400
+
 config OBSERVORE_HA_MQTT
     bool "Home Assistant MQTT discovery on uplink"
     depends on OBSERVORE_CONSOLE_AUTH && NVS_ENCRYPTION

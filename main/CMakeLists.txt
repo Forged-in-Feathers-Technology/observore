@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "observore_mqtt.c"
         "observore_detect.c"
+        "observore_early.c"
         "observore_track.c"
         "observore_mute.c"
         "observore_netcfg.c"

@@ -187,6 +187,7 @@ observe it back, because nothing leaves the radio:
 | — and the node's own position, if it has one | **off unless you set one** |
 | ESP-NOW census window | **off unless built in and switched on** — see below |
 | Home Assistant MQTT reports | **off unless built in and configured**, and never sent while patrolling — see [Home Assistant](docs/home-assistant-mqtt.md) |
+| Joining your network early when something new is seen | **off unless built in**; at most once every 10 minutes by default, logged when it happens. Someone watching the radio can see the node join just after their device appears — see [Home Assistant](docs/home-assistant-mqtt.md#faster-alerts) |
 
 Those are the exceptions, and each is off in every default build. The warning
 bursts are one; see [Warning the neighbours](docs/mesh.md#warning-the-neighbours)

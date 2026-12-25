@@ -6,7 +6,7 @@ CC      ?= cc
 CFLAGS  ?= -std=c11 -Wall -Wextra -Werror -O1 -g -DOBSERVORE_HOST_TEST \
            -DOBSERVORE_MAX_DEVICES=192
 INCS     = -I../main
-SRCS     = test_detect.c ../main/observore_detect.c ../main/observore_track.c \
+SRCS     = test_detect.c ../main/observore_detect.c ../main/observore_early.c ../main/observore_track.c \
            ../main/observore_mute.c ../main/observore_util.c \
            ../main/observore_notify_fmt.c ../main/observore_wps.c \
            ../main/observore_version.c ../main/observore_heapwatch.c \
