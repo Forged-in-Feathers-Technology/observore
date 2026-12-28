@@ -109,10 +109,10 @@ see the node join shortly after their device appears.
 
 ## Add the household dashboard
 
-![The household dashboard with sample data](images/ha-dashboard.png)
+![Home Assistant household dashboard reporting from four rooms](images/ha-household-live.png)
 
-*Made-up sample data, drawn from the dashboard file rather than captured in
-Home Assistant.*
+*A live Home Assistant installation showing household status, detection counts
+and current sightings across four rooms.*
 
 1. In Home Assistant, set an **area** on each Observore device. Rows are
    labelled by area, so this is how a board gets its location.
