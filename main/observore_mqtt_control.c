@@ -37,6 +37,7 @@ static esp_mqtt_client_handle_t client;
 static bool discovery_sent;
 static const char *result = "ready", *accepted_result = "ready";
 static uint32_t result_sequence;
+static char accepted_body[OBSERVORE_COMMAND_BYTES];
 
 static uint32_t random_nonzero(void)
 {
@@ -179,8 +180,9 @@ static void execute(const char *body, int64_t now)
     else parsed = false;
     if (parsed && cmd.session == session && cmd.sequence == sequence && sequence) {
         /* QoS 1 may redeliver: acknowledge the prior outcome, never reapply. */
-        result = accepted_result;
-        result_sequence = sequence;
+        bool same = !strcmp(body, accepted_body);
+        result = same ? accepted_result : "rejected: sequence reused for another command";
+        result_sequence = same ? sequence : 0;
         cJSON_Delete(json);
         return;
     }
@@ -223,6 +225,7 @@ static void execute(const char *body, int64_t now)
         if (allowed) observore_track_forget_muted();
     }
     accepted_result = result;
+    snprintf(accepted_body, sizeof(accepted_body), "%s", body);
     cJSON_Delete(json);
 }
 static bool publish(void)
@@ -278,6 +281,7 @@ void observore_mqtt_control_tick(int64_t now)
         current_epoch = observed;
         session = random_nonzero();
         sequence = result_sequence = 0;
+        accepted_body[0] = 0;
         confirm_id = confirm_token = 0;
         next_publish = 0;
         result = accepted_result = "ready";

@@ -86,6 +86,10 @@ int main(void) {
     assert(apply_count == 1 && temporary && !strcmp(result, "dismissed"));
     command("dismiss", id, 1, 0, false); observore_mqtt_control_tick(0);
     assert(apply_count == 1 && !strcmp(result, "dismissed"));
+    command("undo", id, 1, 0, false); observore_mqtt_control_tick(0);
+    assert(temporary && result_sequence == 0); /* same sequence, different operation */
+    command("dismiss", id, 1, 0, false); observore_mqtt_control_tick(0);
+    assert(result_sequence == 1 && !strcmp(result, "dismissed"));
     connect_now(); assert(session != old_session && choices[0].id != id);
     id = choices[0].id; assert(choices[0].dismissed);
     command("undo", id, 1, 0, false); observore_mqtt_control_tick(0); assert(!temporary);
