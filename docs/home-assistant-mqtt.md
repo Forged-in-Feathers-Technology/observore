@@ -158,3 +158,9 @@ presence tracker in Home Assistant, because it reads `zone.home`. It compares
 counts, so one device leaving as another arrives goes unnoticed, and so does
 anything that was already there when you left. It adds an alert and changes
 nothing on the boards.
+
+## Optional device controls
+
+Custom builds can enable [individual device dismissals and persistent ignore](home-assistant-controls.md).
+They require a separate build option and broker ACLs; standard downloads do not
+accept these commands.

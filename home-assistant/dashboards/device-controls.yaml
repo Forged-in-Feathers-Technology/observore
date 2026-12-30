@@ -1,0 +1,37 @@
+# Add as a manual dashboard card after installing packages/device-controls.yaml.
+type: vertical-stack
+cards:
+  - type: entities
+    title: Observore device controls
+    entities:
+      - input_text.observore_control_entity
+      - input_select.observore_device
+      - input_select.observore_dismiss_duration
+      - script.observore_dismiss_device
+      - script.observore_undo_device
+      - input_boolean.observore_advanced
+  - type: conditional
+    conditions:
+      - entity: input_boolean.observore_advanced
+        state: 'on'
+    card:
+      type: vertical-stack
+      cards:
+        - type: markdown
+          content: >-
+            **Persistent ignore suppresses future detections of the selected
+            address until you undo it, including serious detections.** Rotating
+            addresses can return as new devices. This affects one address;
+            it does not baseline the whole room. Select the device, prepare,
+            then confirm within 30 seconds while the board is online.
+        - type: entities
+          entities:
+            - script.observore_prepare_ignore
+        - type: button
+          name: Confirm persistent ignore
+          icon: mdi:alert
+          tap_action:
+            action: perform-action
+            perform_action: script.observore_confirm_ignore
+            confirmation:
+              text: Permanently ignore the selected address until undone?

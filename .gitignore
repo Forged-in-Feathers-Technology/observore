@@ -5,6 +5,7 @@ managed_components/
 dependencies.lock
 test/run
 test/run-nocensus
+test/run-command
 *.o
 
 # Never commit credentials.  See tools/check_no_secrets.sh.

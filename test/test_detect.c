@@ -10747,6 +10747,75 @@ static void test_early_uplink(void)
     CHECK(observore_early_due(&e, 700 * s, 60 * s, min, gap), "gap over");
 }
 
+static void test_ha_owned_ignore(void)
+{
+    observore_mute_init();
+    observore_mute_clear();
+    observore_ha_ignore_t entry = {.mac = {2,3,4,5,6,7}, .cls = OBSERVORE_CLASS_HUNTER,
+        .label = "my device"};
+    CHECK(observore_mute_ha_ignore(&entry) == ESP_OK, "HA persistent exact rule");
+    CHECK(observore_mute_matches(entry.mac, OBSERVORE_CLASS_HUNTER, "", 0), "HA rule matches protected address");
+    uint8_t other[6] = {2,3,4,5,6,8};
+    CHECK(!observore_mute_matches(other, OBSERVORE_CLASS_HUNTER, "my device", 0), "HA rule cannot suppress name or vendor");
+    observore_ha_ignore_t listed[OBSERVORE_DISMISS_MAX];
+    CHECK(observore_mute_ha_list(listed, OBSERVORE_DISMISS_MAX) == 1, "HA persistent entry listed");
+    CHECK(observore_mute_ha_ignore(&entry) == ESP_OK && observore_mute_ha_list(listed, OBSERVORE_DISMISS_MAX) == 1,
+        "HA persistent duplicate idempotent");
+    observore_mute_rule_t console = {.kind = OBSERVORE_MUTE_MAC};
+    memcpy(console.mac, entry.mac, 6);
+    CHECK(observore_mute_add(&console, NULL) == ESP_OK, "independent console rule");
+    CHECK(observore_mute_ha_undo(entry.mac) == ESP_OK, "undo owned persistent entry");
+    CHECK(observore_mute_matches(entry.mac, OBSERVORE_CLASS_HUNTER, "", 0), "HA undo preserves console rule");
+    CHECK(observore_mute_ha_undo(entry.mac) == ESP_ERR_NOT_FOUND, "HA undo absent entry");
+    observore_mute_clear();
+    for (unsigned i = 0; i < OBSERVORE_DISMISS_MAX; ++i) {
+        entry.mac[5] = (uint8_t)i;
+        CHECK(observore_mute_ha_ignore(&entry) == ESP_OK, "fill persistent entries");
+    }
+    entry.mac[5] = 200;
+    CHECK(observore_mute_ha_ignore(&entry) == ESP_ERR_NO_MEM, "persistent table bounded");
+    entry.mac[5] = 4;
+    CHECK(observore_mute_ha_undo(entry.mac) == ESP_OK, "remove middle owned rule");
+    entry.mac[5] = 200;
+    CHECK(observore_mute_ha_ignore(&entry) == ESP_OK, "reuse persistent slot");
+    observore_mute_init();
+}
+
+static void test_temporary_dismissal(void)
+{
+    uint8_t mac[6] = {2, 3, 4, 5, 6, 7};
+    observore_mute_init();
+    observore_mute_clear();
+    CHECK(observore_mute_dismiss(mac, 100, 1) == ESP_OK, "temporary dismiss");
+    CHECK(observore_mute_matches(mac, OBSERVORE_CLASS_HUNTER, "", 0), "exact threat address dismissed");
+    observore_mute_expire(1000099);
+    CHECK(observore_mute_would_match(mac, OBSERVORE_CLASS_HUNTER, "", 0), "active before deadline");
+    observore_mute_expire(1000100);
+    CHECK(!observore_mute_would_match(mac, OBSERVORE_CLASS_HUNTER, "", 0), "expires at deadline");
+    CHECK(observore_mute_dismiss(mac, 0, 28801) == ESP_ERR_INVALID_ARG, "duration bounded");
+    observore_mute_rule_t r = {.kind = OBSERVORE_MUTE_MAC};
+    memcpy(r.mac, mac, 6);
+    CHECK(observore_mute_add(&r, NULL) == ESP_OK, "persistent independent rule");
+    CHECK(observore_mute_dismiss(mac, 0, 1) == ESP_OK, "dismiss overlapping rule");
+    CHECK(observore_mute_undo_dismiss(mac), "undo temporary rule");
+    CHECK(observore_mute_matches(mac, OBSERVORE_CLASS_HUNTER, "", 0), "undo preserves persistent rule");
+    observore_mute_clear();
+    observore_mute_dismiss(mac, 0, 1);
+    observore_mute_init();
+    CHECK(!observore_mute_matches(mac, OBSERVORE_CLASS_HUNTER, "", 0), "restart clears temporary rules");
+    for (unsigned i = 0; i < OBSERVORE_DISMISS_MAX; ++i) {
+        mac[5] = (uint8_t)i;
+        CHECK(observore_mute_dismiss(mac, 0, 1) == ESP_OK, "fill dismissal slots");
+    }
+    mac[5] = 200;
+    CHECK(observore_mute_dismiss(mac, 0, 1) == ESP_ERR_NO_MEM, "full table refuses new address");
+    mac[5] = 0;
+    CHECK(observore_mute_dismiss(mac, 0, 2) == ESP_OK, "existing address refreshes in full table");
+    mac[5] = 200;
+    CHECK(observore_mute_dismiss(mac, 1000000, 1) == ESP_OK, "expired slots reusable");
+    observore_mute_init();
+}
+
 int main(void)
 {
     test_oui_lookup();
@@ -10848,6 +10917,8 @@ int main(void)
     test_ultrasound();
     test_csv_field();
     test_early_uplink();
+    test_temporary_dismissal();
+    test_ha_owned_ignore();
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

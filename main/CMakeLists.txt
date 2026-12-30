@@ -2,6 +2,8 @@ idf_component_register(
     SRCS
         "main.c"
         "observore_mqtt.c"
+        "observore_mqtt_control.c"
+        "observore_command.c"
         "observore_detect.c"
         "observore_early.c"
         "observore_track.c"

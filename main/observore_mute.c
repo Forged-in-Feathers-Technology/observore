@@ -32,6 +32,132 @@ static SemaphoreHandle_t s_lock;
 
 static observore_mute_rule_t s_rules[OBSERVORE_MUTE_MAX];
 static size_t            s_count;
+static observore_ha_ignore_t s_ha_ignore[OBSERVORE_DISMISS_MAX];
+static size_t s_ha_count;
+
+static esp_err_t ha_save(void)
+{
+#ifdef OBSERVORE_HOST_TEST
+    return ESP_OK;
+#else
+    observore_nvs_item_t item = {.key = "ha_ignore", .type = OBSERVORE_NVS_BLOB,
+        .buf = s_ha_ignore, .len = sizeof(s_ha_ignore)};
+    return observore_nvs_write(&item, 1);
+#endif
+}
+
+esp_err_t observore_mute_ha_ignore(const observore_ha_ignore_t *entry)
+{
+    if (!entry || entry->cls == 0 || entry->cls >= OBSERVORE_CLASS_MAX ||
+        !memchr(entry->label, 0, sizeof(entry->label))) return ESP_ERR_INVALID_ARG;
+    MUTE_LOCK();
+    for (size_t i = 0; i < s_ha_count; ++i) {
+        if (!memcmp(s_ha_ignore[i].mac, entry->mac, OBSERVORE_MAC_LEN)) {
+            MUTE_UNLOCK();
+            return ESP_OK;
+        }
+    }
+    if (s_ha_count == OBSERVORE_DISMISS_MAX) {
+        MUTE_UNLOCK();
+        return ESP_ERR_NO_MEM;
+    }
+    s_ha_ignore[s_ha_count] = *entry;
+    esp_err_t err = ha_save();
+    if (err == ESP_OK) ++s_ha_count;
+    else memset(&s_ha_ignore[s_ha_count], 0, sizeof(*entry));
+    MUTE_UNLOCK();
+    return err;
+}
+
+esp_err_t observore_mute_ha_undo(const uint8_t mac[OBSERVORE_MAC_LEN])
+{
+    if (!mac) return ESP_ERR_INVALID_ARG;
+    MUTE_LOCK();
+    for (size_t i = 0; i < s_ha_count; ++i) {
+        if (memcmp(s_ha_ignore[i].mac, mac, OBSERVORE_MAC_LEN)) continue;
+        observore_ha_ignore_t old = s_ha_ignore[i];
+        s_ha_ignore[i] = s_ha_ignore[s_ha_count - 1];
+        memset(&s_ha_ignore[s_ha_count - 1], 0, sizeof(old));
+        esp_err_t err = ha_save();
+        if (err == ESP_OK) --s_ha_count;
+        else {
+            s_ha_ignore[s_ha_count - 1] = s_ha_ignore[i];
+            s_ha_ignore[i] = old;
+        }
+        MUTE_UNLOCK();
+        return err;
+    }
+    MUTE_UNLOCK();
+    return ESP_ERR_NOT_FOUND;
+}
+
+size_t observore_mute_ha_list(observore_ha_ignore_t *out, size_t max)
+{
+    MUTE_LOCK();
+    size_t n = s_ha_count < max ? s_ha_count : max;
+    if (out) memcpy(out, s_ha_ignore, n * sizeof(*out));
+    MUTE_UNLOCK();
+    return n;
+}
+
+static struct {
+    uint8_t mac[OBSERVORE_MAC_LEN];
+    int64_t until_us;
+} s_dismiss[OBSERVORE_DISMISS_MAX];
+
+static void expire_locked(int64_t now_us)
+{
+    for (size_t i = 0; i < OBSERVORE_DISMISS_MAX; ++i)
+        if (s_dismiss[i].until_us <= now_us) s_dismiss[i].until_us = 0;
+}
+
+void observore_mute_expire(int64_t now_us)
+{
+    MUTE_LOCK();
+    expire_locked(now_us);
+    MUTE_UNLOCK();
+}
+
+esp_err_t observore_mute_dismiss(const uint8_t mac[OBSERVORE_MAC_LEN],
+                                 int64_t now_us, uint32_t duration_s)
+{
+    if (!mac || now_us < 0 || duration_s == 0 || duration_s > 28800 ||
+        now_us > INT64_MAX - (int64_t)duration_s * 1000000)
+        return ESP_ERR_INVALID_ARG;
+    MUTE_LOCK();
+    expire_locked(now_us);
+    size_t slot = OBSERVORE_DISMISS_MAX;
+    for (size_t i = 0; i < OBSERVORE_DISMISS_MAX; ++i) {
+        if (s_dismiss[i].until_us && !memcmp(s_dismiss[i].mac, mac, OBSERVORE_MAC_LEN)) {
+            slot = i;
+            break;
+        }
+        if (!s_dismiss[i].until_us && slot == OBSERVORE_DISMISS_MAX) slot = i;
+    }
+    if (slot == OBSERVORE_DISMISS_MAX) {
+        MUTE_UNLOCK();
+        return ESP_ERR_NO_MEM;
+    }
+    memcpy(s_dismiss[slot].mac, mac, OBSERVORE_MAC_LEN);
+    s_dismiss[slot].until_us = now_us + (int64_t)duration_s * 1000000;
+    MUTE_UNLOCK();
+    return ESP_OK;
+}
+
+bool observore_mute_undo_dismiss(const uint8_t mac[OBSERVORE_MAC_LEN])
+{
+    if (!mac) return false;
+    bool removed = false;
+    MUTE_LOCK();
+    for (size_t i = 0; i < OBSERVORE_DISMISS_MAX; ++i)
+        if (s_dismiss[i].until_us && !memcmp(s_dismiss[i].mac, mac, OBSERVORE_MAC_LEN)) {
+            s_dismiss[i].until_us = 0;
+            removed = true;
+        }
+    MUTE_UNLOCK();
+    return removed;
+}
+
 
 /* Per-rule reach, kept in RAM only: it describes what has happened since boot,
  * not what the rule is, and persisting it would make a rule that misbehaved
@@ -141,8 +267,22 @@ void observore_mute_init(void)
 #endif
     MUTE_LOCK();
     s_count = 0;
+    memset(s_dismiss, 0, sizeof(s_dismiss));
+    memset(s_ha_ignore, 0, sizeof(s_ha_ignore));
+    s_ha_count = 0;
+#ifndef OBSERVORE_HOST_TEST
+    observore_nvs_item_t ha = {.key = "ha_ignore", .type = OBSERVORE_NVS_BLOB,
+        .buf = s_ha_ignore, .len = sizeof(s_ha_ignore)};
+    if (observore_nvs_read(&ha, 1) == ESP_OK && ha.found && ha.len == sizeof(s_ha_ignore)) {
+        while (s_ha_count < OBSERVORE_DISMISS_MAX && s_ha_ignore[s_ha_count].cls > 0 &&
+               s_ha_ignore[s_ha_count].cls < OBSERVORE_CLASS_MAX &&
+               memchr(s_ha_ignore[s_ha_count].label, 0, sizeof(s_ha_ignore[0].label)))
+            ++s_ha_count;
+    }
+#endif
     s_suppressed = 0;
     memset(s_rules, 0, sizeof(s_rules));
+    memset(s_ha_ignore + s_ha_count, 0, (OBSERVORE_DISMISS_MAX - s_ha_count) * sizeof(s_ha_ignore[0]));
     mute_load();
     retired_load();
     MUTE_UNLOCK();
@@ -288,6 +428,16 @@ bool observore_mute_matches(const uint8_t mac[OBSERVORE_MAC_LEN], observore_clas
 static bool matches_locked(const uint8_t mac[OBSERVORE_MAC_LEN], observore_class_t cls,
                            const char *name, uint32_t fingerprint, bool count)
 {
+    for (size_t i = 0; i < OBSERVORE_DISMISS_MAX; ++i)
+        if (s_dismiss[i].until_us && !memcmp(s_dismiss[i].mac, mac, OBSERVORE_MAC_LEN)) {
+            if (count) ++s_suppressed;
+            return true;
+        }
+    for (size_t i = 0; i < s_ha_count; ++i)
+        if (!memcmp(s_ha_ignore[i].mac, mac, OBSERVORE_MAC_LEN)) {
+            if (count) ++s_suppressed;
+            return true;
+        }
     bool hit = false;
     size_t hit_index = 0;
 
@@ -744,4 +894,16 @@ void observore_mute_baseline(observore_event_t *scratch, size_t cap,
     if (out) {
         *out = r;
     }
+}
+
+bool observore_mute_dismissed(const uint8_t mac[OBSERVORE_MAC_LEN])
+{
+    if (!mac) return false;
+    bool found = false;
+    MUTE_LOCK();
+    for (size_t i = 0; i < OBSERVORE_DISMISS_MAX; ++i)
+        if (s_dismiss[i].until_us && !memcmp(s_dismiss[i].mac, mac, OBSERVORE_MAC_LEN))
+            found = true;
+    MUTE_UNLOCK();
+    return found;
 }
