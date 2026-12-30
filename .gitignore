@@ -17,3 +17,6 @@ sdkconfig.defaults.local
 # test an update, say).  Committing it would stamp a release with whatever it
 # happens to contain, so it never belongs in the repository.
 version.txt
+
+# Python test caches
+__pycache__/

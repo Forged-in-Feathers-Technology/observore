@@ -63,7 +63,7 @@ jobs:
           - target: esp32c5
             defaults: sdkconfig.defaults;boards/ha-mqtt.defaults;boards/ha-control.defaults
           - target: esp32s3
-            defaults: sdkconfig.defaults;boards/waveshare-s3-amoled-143.defaults;boards/ha-s3-display.defaults;boards/ha-control.defaults
+            defaults: sdkconfig.defaults;boards/waveshare-s3-amoled-143.defaults;boards/ha-s3-display.defaults;boards/ha-mqtt.defaults;boards/ha-control.defaults
     steps:
       - uses: actions/checkout@v7
       - uses: espressif/esp-idf-ci-action@v1
