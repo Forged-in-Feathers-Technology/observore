@@ -88,20 +88,31 @@ script:
           duration: >-
             {{ {'15 minutes': 900, '1 hour': 3600, '8 hours': 28800}.get(
                  states('input_select.observore_dismiss_duration'), 3600) if operation == 'dismiss' else 0 }}
-      - condition: template
-        value_template: >-
-          {{ operation in ['dismiss', 'undo', 'prepare', 'confirm'] and
+      - if: >-
+          {{ not (operation in ['dismiss', 'undo', 'prepare', 'confirm'] and
              has_value(control) and session > 0 and sequence > 0 and selection > 0 and
              selected in (state_attr(control, 'choices') or []) and
              (now() - states[control].last_updated).total_seconds() < 15 and
-             (operation not in ['prepare', 'confirm'] or is_state('input_boolean.observore_advanced', 'on')) }}
-      - if: "{{ operation == 'confirm' }}"
+             (operation not in ['prepare', 'confirm'] or is_state('input_boolean.observore_advanced', 'on'))) }}
         then:
-          - condition: template
-            value_template: >-
-              {{ is_state('input_boolean.observore_ignore_prepared', 'on') and
-                 state_attr(control, 'confirmation') | int(0) > 0 and
-                 state_attr(control, 'confirm_selection') | int(0) == selection }}
+          - action: persistent_notification.create
+            data:
+              notification_id: observore_device_command
+              title: Observore device command
+              message: Choose a device while the board is reporting fresh controls. Persistent ignore also requires Advanced to be enabled.
+          - stop: Controls unavailable or selection invalid
+      - if: >-
+          {{ operation == 'confirm' and not (
+             is_state('input_boolean.observore_ignore_prepared', 'on') and
+             state_attr(control, 'confirmation') | int(0) > 0 and
+             state_attr(control, 'confirm_selection') | int(0) == selection) }}
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: observore_device_command
+              title: Observore device command
+              message: Prepare persistent ignore again with the same device selected, then confirm within 30 seconds.
+          - stop: Persistent ignore is not prepared
       - action: mqtt.publish
         data:
           topic: "{{ state_attr(control, 'command_topic') }}"
