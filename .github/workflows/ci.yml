@@ -33,14 +33,48 @@ jobs:
           esp_idf_version: v5.5.5
           target: esp32c6
           command: >-
-            idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nanoesp32-c6.defaults;boards/mesh-tx.defaults;boards/mesh-census.defaults;boards/ha-mqtt.defaults;boards/early-uplink.defaults" build
+            idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nanoesp32-c6.defaults;boards/mesh-tx.defaults;boards/mesh-census.defaults;boards/ha-mqtt.defaults;boards/early-uplink.defaults;boards/ha-control.defaults" build && bash test/control-test.sh
       - name: Check the resolved profile
         run: |
           grep -Fx 'CONFIG_OBSERVORE_BOARD="nanoesp32-c6"' sdkconfig
-          for option in HA_MQTT MESH_CENSUS MESH_TX EARLY_UPLINK; do
+          for option in HA_MQTT HA_CONTROL MESH_CENSUS MESH_TX EARLY_UPLINK; do
             grep -Fx "CONFIG_OBSERVORE_${option}=y" sdkconfig
           done
           grep -q observore_mqtt_tick build/observore.map
+
+  ha-control-package:
+    name: HA control package templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyYAML Jinja2
+      - run: python -m unittest discover -s test -p test_ha_control_package.py
+
+  mqtt-controls:
+    name: HA controls (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: esp32c5
+            defaults: sdkconfig.defaults;boards/ha-mqtt.defaults;boards/ha-control.defaults
+          - target: esp32s3
+            defaults: sdkconfig.defaults;boards/waveshare-s3-amoled-143.defaults;boards/ha-s3-display.defaults;boards/ha-mqtt.defaults;boards/ha-control.defaults
+    steps:
+      - uses: actions/checkout@v7
+      - uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: ${{ matrix.target }}
+          command: idf.py -DSDKCONFIG_DEFAULTS="${{ matrix.defaults }}" build
+      - name: Check controls compiled in
+        run: |
+          grep -Fx 'CONFIG_OBSERVORE_HA_CONTROL=y' sdkconfig
+          grep -q observore_mqtt_control_tick build/observore.map
 
   # The pre-commit hook that guards against committing Wi-Fi credentials is
   # installed locally and is therefore absent from a fresh clone.  This is the

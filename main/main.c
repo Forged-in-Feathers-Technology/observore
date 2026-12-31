@@ -995,6 +995,7 @@ void app_main(void)
 
     for (;;) {
         int64_t now = esp_timer_get_time();
+        observore_mute_expire(now);
         observore_track_tick(now);
         /* What the accelerometer has counted, handed to the tracker as a
          * number so it never has to know a sensor exists. */

@@ -5,6 +5,7 @@ managed_components/
 dependencies.lock
 test/run
 test/run-nocensus
+test/run-command
 *.o
 
 # Never commit credentials.  See tools/check_no_secrets.sh.
@@ -16,3 +17,6 @@ sdkconfig.defaults.local
 # test an update, say).  Committing it would stamp a release with whatever it
 # happens to contain, so it never belongs in the repository.
 version.txt
+
+# Python test caches
+__pycache__/

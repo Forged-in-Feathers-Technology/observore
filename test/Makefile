@@ -43,9 +43,13 @@ run-nocensus: $(SRCS) $(HDRS) ../main/observore_oui_table.h
 	cd .. && python3 tools/gen_oui_table.py
 
 .PHONY: test clean
-test: run run-nocensus
+test: run run-nocensus run-command
 	./run
 	./run-nocensus
+	./run-command
 
 clean:
-	rm -f run run-nocensus
+	rm -f run run-nocensus run-command
+
+run-command: test_command.c ../main/observore_command.c ../main/observore_command.h
+	$(CC) $(CFLAGS) $(INCS) test_command.c ../main/observore_command.c -o run-command

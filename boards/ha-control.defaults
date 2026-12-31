@@ -1,0 +1,2 @@
+# Opt-in inbound MQTT commands. Requires ha-mqtt.defaults and broker ACLs.
+CONFIG_OBSERVORE_HA_CONTROL=y

@@ -197,6 +197,15 @@ config OBSERVORE_HA_MQTT
         Publish aggregate sensor readings to an owner-configured broker.
         No broker connection is made until provisioned.
 
+config OBSERVORE_HA_CONTROL
+    bool "Allow individual device dismissals from Home Assistant"
+    depends on OBSERVORE_HA_MQTT
+    default n
+    help
+        Publish device names and accept commands from your broker on uplink.
+        Requires broker ACLs restricting command publishers to trusted HA.
+        Temporary dismissal and persistent exact-address ignore are supported.
+
 config OBSERVORE_MESH_TX
     bool "Warn other Observore nodes over BLE (spends the device's passivity)"
     default n

@@ -168,3 +168,23 @@ typedef struct {
  * because the size that fits depends on the board. */
 void observore_mute_baseline(observore_event_t *scratch, size_t cap,
                              observore_baseline_t *out);
+
+/* RAM-only exact-address dismissals. Deadlines use monotonic microseconds.
+ * Main-loop tick expires entries; Undo never touches persisted rules. */
+#define OBSERVORE_DISMISS_MAX 16
+esp_err_t observore_mute_dismiss(const uint8_t mac[OBSERVORE_MAC_LEN],
+                                 int64_t now_us, uint32_t duration_s);
+bool observore_mute_undo_dismiss(const uint8_t mac[OBSERVORE_MAC_LEN]);
+void observore_mute_expire(int64_t now_us);
+
+/* Separately owned persistent exact-address rules for HA. Undo cannot remove
+ * console rules, even when they happen to cover the same address. */
+typedef struct {
+    uint8_t mac[OBSERVORE_MAC_LEN];
+    uint8_t cls;
+    char label[48];
+} observore_ha_ignore_t;
+esp_err_t observore_mute_ha_ignore(const observore_ha_ignore_t *entry);
+esp_err_t observore_mute_ha_undo(const uint8_t mac[OBSERVORE_MAC_LEN]);
+size_t observore_mute_ha_list(observore_ha_ignore_t *out, size_t max);
+bool observore_mute_dismissed(const uint8_t mac[OBSERVORE_MAC_LEN]);

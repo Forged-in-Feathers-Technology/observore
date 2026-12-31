@@ -1,4 +1,5 @@
 #include "observore_mqtt.h"
+#include "observore_mqtt_control.h"
 #if CONFIG_OBSERVORE_HA_MQTT
 #include <stdatomic.h>
 #include <stdio.h>
@@ -75,6 +76,9 @@ done:
 
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+#if CONFIG_OBSERVORE_HA_CONTROL
+    observore_mqtt_control_event(id, data);
+#endif
     if (id == MQTT_EVENT_CONNECTED) atomic_store(&connected, true);
     if (id == MQTT_EVENT_DISCONNECTED) atomic_store(&connected, false);
 }
@@ -229,7 +233,8 @@ void observore_mqtt_tick(int64_t now, const observore_status_t *st)
         if (observore_nvs_read(&item, 1) != ESP_OK || !item.found) settings.port = 0;
         snprintf(node, sizeof(node), "observore_%08lx", (unsigned long)settings.id);
     }
-    if (!settings.port || !online || now < next) return;
+    if (!settings.port || !online) return;
+    if (!client && now < next) return;
     if (!client) {
         next = now + 10000000;
         esp_mqtt_client_config_t cfg = {
@@ -240,10 +245,18 @@ void observore_mqtt_tick(int64_t now, const observore_status_t *st)
             .credentials.client_id = node,
             .credentials.username = settings.username[0] ? settings.username : NULL,
             .credentials.authentication.password = settings.password[0] ? settings.password : NULL,
-            .network.timeout_ms = 3000, .outbox.limit = 4096,
+            .network.timeout_ms = 3000,
+#if CONFIG_OBSERVORE_HA_CONTROL
+            .outbox.limit = 16384,
+#else
+            .outbox.limit = 4096,
+#endif
         };
         client = esp_mqtt_client_init(&cfg);
         if (!client) return;
+#if CONFIG_OBSERVORE_HA_CONTROL
+        observore_mqtt_control_init(client, node, settings.prefix);
+#endif
         if (esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, event, NULL) != ESP_OK ||
             esp_mqtt_client_start(client) != ESP_OK) {
             esp_mqtt_client_destroy(client);
@@ -253,6 +266,10 @@ void observore_mqtt_tick(int64_t now, const observore_status_t *st)
         next = 0;
     }
     if (!atomic_load(&connected)) return;
+#if CONFIG_OBSERVORE_HA_CONTROL
+    observore_mqtt_control_tick(now);
+#endif
+    if (now < next) return;
     if (now >= refresh && cursor == SENSOR_COUNT) cursor = 0;
     while (cursor < SENSOR_COUNT) {
         if (!discover(node, cursor)) return;
