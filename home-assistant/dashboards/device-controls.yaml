@@ -4,6 +4,7 @@ cards:
   - type: entities
     title: Observore device controls
     entities:
+      - binary_sensor.observore_controls_ready
       - input_text.observore_control_entity
       - input_select.observore_device
       - input_select.observore_dismiss_duration

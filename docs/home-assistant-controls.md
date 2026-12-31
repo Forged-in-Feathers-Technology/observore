@@ -15,7 +15,9 @@ overlays. The classic ESP32 is not supported by MQTT provisioning.
 
 Commands only work during an uplink visit. Keep the board on the dashboard
 until it reports fresh controls; commands expire with their connection session.
-The provided scripts refuse a control snapshot older than 15 seconds and wait
+The package records actual MQTT receipt time, including unchanged snapshots.
+Wait for **Controls ready** before selecting a device. The provided scripts
+refuse a control snapshot older than 15 seconds and wait
 up to ten seconds for acknowledgement. A timeout is not proof of failure:
 check the refreshed selection state before retrying.
 
