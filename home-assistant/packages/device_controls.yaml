@@ -1,7 +1,15 @@
 # Enable HA packages, copy this file, restart HA, then set Control entity to
 # the discovered sensor.<node>_device_controls entity ID. One node per package;
 # duplicate with renamed helper/script IDs for additional nodes.
+input_datetime:
+  observore_controls_received:
+    name: Observore controls received
+    has_date: true
+    has_time: true
 input_text:
+  observore_controls_received_topic:
+    name: Observore controls received topic
+    max: 120
   observore_control_entity:
     name: Observore control entity
     max: 120
@@ -22,6 +30,28 @@ input_boolean:
     initial: false
 
 automation:
+  - id: observore_control_receipt
+    alias: Observore record control receipt
+    mode: queued
+    max: 10
+    triggers:
+      - trigger: mqtt
+        topic: observore/+/control/state
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.topic == (state_attr(states('input_text.observore_control_entity'), 'command_topic') or '').replace('/set', '/state') }}
+    actions:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.observore_controls_received_topic
+        data:
+          value: "{{ trigger.topic }}"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.observore_controls_received
+        data:
+          timestamp: "{{ now().timestamp() }}"
   - id: observore_cancel_ignore_confirmation
     alias: Observore cancel changed confirmation
     triggers:
@@ -92,14 +122,16 @@ script:
           {{ not (operation in ['dismiss', 'undo', 'prepare', 'confirm'] and
              has_value(control) and session > 0 and sequence > 0 and selection > 0 and
              selected in (state_attr(control, 'choices') or []) and
-             (now() - states[control].last_updated).total_seconds() < 15 and
+             states('input_text.observore_controls_received_topic') ==
+               (state_attr(control, 'command_topic') or '').replace('/set', '/state') and
+             0 <= as_timestamp(now()) - as_timestamp(states('input_datetime.observore_controls_received'), 0) < 15 and
              (operation not in ['prepare', 'confirm'] or is_state('input_boolean.observore_advanced', 'on'))) }}
         then:
           - action: persistent_notification.create
             data:
               notification_id: observore_device_command
               title: Observore device command
-              message: Choose a device while the board is reporting fresh controls. Persistent ignore also requires Advanced to be enabled.
+              message: Wait for Controls ready to turn on, then choose a current device and retry. Advanced is required only for persistent ignore.
           - stop: Controls unavailable or selection invalid
       - if: >-
           {{ operation == 'confirm' and not (
@@ -176,3 +208,17 @@ script:
       - action: script.observore_device_command
         data:
           operation: confirm
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        seconds: "/5"
+    binary_sensor:
+      - name: Observore controls ready
+        unique_id: observore_controls_ready
+        state: >-
+          {% set control = states('input_text.observore_control_entity') %}
+          {{ has_value(control) and
+             states('input_text.observore_controls_received_topic') ==
+               (state_attr(control, 'command_topic') or '').replace('/set', '/state') and
+             0 <= as_timestamp(now()) - as_timestamp(states('input_datetime.observore_controls_received'), 0) < 15 }}

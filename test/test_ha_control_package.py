@@ -21,6 +21,8 @@ class Controls(unittest.TestCase):
             'input_select.observore_dismiss_duration': '1 hour',
             'input_boolean.observore_advanced': 'off',
             'input_boolean.observore_ignore_prepared': 'off',
+            'input_text.observore_controls_received_topic': 'observore/test/control/state',
+            'input_datetime.observore_controls_received': self.now.isoformat(),
         }
         self.attrs = dict(session=11, next_sequence=2, choices=[self.choice],
                           confirmation=55, confirm_selection=7, command_topic='observore/test/control/set')
@@ -31,7 +33,7 @@ class Controls(unittest.TestCase):
             def __getitem__(self, key): return SimpleNamespace(last_updated=outer.updated)
         self.env = NativeEnvironment()
         self.env.filters['to_json'] = json.dumps
-        self.env.globals.update(states=States(), state_attr=lambda entity, key: self.attrs.get(key),
+        self.env.globals.update(as_timestamp=lambda v, default=0: v.timestamp() if isinstance(v, dt.datetime) else dt.datetime.fromisoformat(v).timestamp(), states=States(), state_attr=lambda entity, key: self.attrs.get(key),
             has_value=lambda entity: entity == 'sensor.controls', now=lambda: self.now,
             is_state=lambda entity, value: self.helpers.get(entity) == value)
 
@@ -54,9 +56,9 @@ class Controls(unittest.TestCase):
         self.assertEqual(body, dict(session=11, sequence=2, selection=7, action='dismiss', duration=3600, confirmation=55))
 
     def test_offline_and_stale_selection_refused(self):
-        self.updated -= dt.timedelta(seconds=16)
+        self.helpers['input_datetime.observore_controls_received'] = (self.now - dt.timedelta(seconds=16)).isoformat()
         self.assertTrue(self.blocked())
-        self.updated = self.now
+        self.helpers['input_datetime.observore_controls_received'] = self.now.isoformat()
         self.helpers['input_select.observore_device'] = '9 | gone'
         self.assertTrue(self.blocked())
         self.helpers['input_select.observore_device'] = 'Choose a device'
@@ -72,6 +74,12 @@ class Controls(unittest.TestCase):
         self.assertFalse(self.env.from_string(confirmation_guard).render(**self.context('confirm')))
         self.attrs['confirm_selection'] = 8
         self.assertTrue(self.env.from_string(confirmation_guard).render(**self.context('confirm')))
+
+    def test_unchanged_state_with_recent_receipt_is_fresh(self):
+        self.updated = self.now - dt.timedelta(minutes=10)
+        self.assertFalse(self.blocked())
+        self.helpers['input_text.observore_controls_received_topic'] = 'observore/other/control/state'
+        self.assertTrue(self.blocked())
 
     def test_package_filename_is_a_valid_ha_slug(self):
         for package in (ROOT / "home-assistant/packages").glob("*.yaml"):
