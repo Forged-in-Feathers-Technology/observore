@@ -1,4 +1,4 @@
-# Add as a manual dashboard card after installing packages/device-controls.yaml.
+# Add as a manual dashboard card after installing packages/device_controls.yaml.
 type: vertical-stack
 cards:
   - type: entities

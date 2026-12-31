@@ -21,7 +21,7 @@ check the refreshed selection state before retrying.
 
 1. Enable [Home Assistant packages](https://www.home-assistant.io/docs/configuration/packages/)
    if you do not already use them. Copy
-   [`device-controls.yaml`](../home-assistant/packages/device-controls.yaml)
+   [`device-controls.yaml`](../home-assistant/packages/device_controls.yaml)
    into your packages directory, then restart Home Assistant.
 2. Find the board's discovered **Device controls** sensor. Put its entity ID in
    the **Observore control entity** helper. Use the actual entity ID shown in

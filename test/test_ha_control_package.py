@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Controls(unittest.TestCase):
     def setUp(self):
-        package = yaml.safe_load((ROOT / 'home-assistant/packages/device-controls.yaml').read_text())
+        package = yaml.safe_load((ROOT / 'home-assistant/packages/device_controls.yaml').read_text())
         self.steps = package['script']['observore_device_command']['sequence']
         self.now = dt.datetime.now(dt.timezone.utc)
         self.choice = '7 | hunter | test device | active'
@@ -72,6 +72,10 @@ class Controls(unittest.TestCase):
         self.assertFalse(self.env.from_string(confirmation_guard).render(**self.context('confirm')))
         self.attrs['confirm_selection'] = 8
         self.assertTrue(self.env.from_string(confirmation_guard).render(**self.context('confirm')))
+
+    def test_package_filename_is_a_valid_ha_slug(self):
+        for package in (ROOT / "home-assistant/packages").glob("*.yaml"):
+            self.assertRegex(package.stem, r"^[a-z0-9_]+$")
 
     def test_undo_has_no_duration(self):
         self.assertEqual(self.context('undo')['duration'], 0)
